@@ -1,16 +1,19 @@
 import prisma from "../db/prisma.js";
+import { asyncHandler, problem } from "../errors.js";
+import { requireObject } from "../utils/validation.js";
 import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
 } from "../utils/errors.js";
+import paymentService from "../services/paymentService.js";
+import { verifySignature } from "../services/mobileMoneyService.js";
 
-async function getDbUserByRidesUserId(ridesUserId) {
-  if (ridesUserId == null) return null;
-  return prisma.user.findUnique({
-    where: { ridesUserId: String(ridesUserId) },
-  });
+// req.user.id is the local database id supplied by the auth middleware.
+async function getDbUser(userId) {
+  if (userId == null) return null;
+  return prisma.user.findUnique({ where: { id: String(userId) } });
 }
 
 const ALLOWED_PAYMENT_METHODS = new Set(["MTN_Mobile_Money", "Airtel_Money"]);
@@ -30,7 +33,7 @@ export async function setBookingPaymentMethod(req, res, next) {
       );
     }
 
-    const customer = await getDbUserByRidesUserId(req.user?.id);
+    const customer = await getDbUser(req.user?.id);
     if (!customer) {
       throw new ForbiddenError("Customer profile not found");
     }
@@ -103,7 +106,7 @@ export async function setBookingPaymentMethod(req, res, next) {
 export async function getBookingPayment(req, res, next) {
   try {
     const { bookingId } = req.params;
-    const user = await getDbUserByRidesUserId(req.user?.id);
+    const user = await getDbUser(req.user?.id);
     if (!user) {
       throw new ForbiddenError("User profile not found");
     }
@@ -130,3 +133,54 @@ export async function getBookingPayment(req, res, next) {
     return next(err);
   }
 }
+
+/* ------------------------------------------------------------------------- *
+ * Mobile-preview Mobile Money payments (integrated into /api)
+ * ------------------------------------------------------------------------- */
+
+/** POST /api/delivery-requests/:id/payments */
+export const startDeliveryPayment = asyncHandler(async (req, res) => {
+  res.status(201).json(await paymentService.startDeliveryPayment(
+    req.params.id, req.user.id, req.body,
+  ));
+});
+
+/** POST /api/delivery-requests/:id/tip-payments */
+export const startTipPayment = asyncHandler(async (req, res) => {
+  res.status(201).json(await paymentService.startTipPayment(
+    req.params.id, req.user.id, req.body,
+  ));
+});
+
+/** GET /api/delivery-requests/:id/payment?scope=delivery|tip */
+export const getPayment = asyncHandler(async (req, res) => {
+  res.json(await paymentService.getPayment(
+    req.params.id, req.query.scope || 'delivery',
+  ));
+});
+
+/** POST /api/payment-attempts/:id/cancel */
+export const cancelPaymentAttempt = asyncHandler(async (req, res) => {
+  res.json(await paymentService.cancelAttempt(req.params.id, req.user.id));
+});
+
+/**
+ * POST /api/webhooks/mobile-money
+ * Provider callbacks: signed against the raw body and idempotent by eventId.
+ * No JWT is required, and the client never submits its own outcome.
+ */
+export const mobileMoneyWebhook = asyncHandler(async (req, res) => {
+  const raw = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  if (!verifySignature(raw, req.header('x-webhook-signature'))) {
+    throw problem('INVALID_SIGNATURE', 'Invalid webhook signature', 401);
+  }
+  const body = requireObject(req.body);
+  res.json(await paymentService.applyOutcome({
+    eventId: body.eventId,
+    provider: body.provider,
+    attemptId: body.attemptId,
+    status: body.status,
+    providerRef: body.providerRef,
+    failureReason: body.failureReason,
+  }));
+});

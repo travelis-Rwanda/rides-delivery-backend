@@ -4,7 +4,22 @@
  */
 
 import prisma from '../db/index.js';
-import { AppError, ValidationError, ForbiddenError, NotFoundError } from '../errors.js';
+import {
+  AppError,
+  ValidationError,
+  ForbiddenError,
+  NotFoundError,
+  asyncHandler,
+  invalid,
+} from '../errors.js';
+import { requireInteger, requireObject, requireOneOf } from '../utils/validation.js';
+import { VEHICLES } from '../services/matchingService.js';
+import { store } from '../db/repository.js';
+import negotiationService from '../services/negotiationService.js';
+import tripService from '../services/tripService.js';
+import earningsService from '../services/earningsService.js';
+import { subscribe } from '../services/notificationService.js';
+import { parseUpload, saveProofPhoto, readProofPhoto } from '../services/proofPhotoService.js';
 
 /**
  * Valid status transitions map
@@ -423,3 +438,104 @@ export async function getStatusStatistics(req, res, next) {
     next(error);
   }
 }
+
+/* ------------------------------------------------------------------------- *
+ * Mobile-preview trips, driver workspace, earnings and realtime events
+ * ------------------------------------------------------------------------- */
+
+export const listTrips = asyncHandler(async (req, res) => {
+  const role = req.query.role || req.user.role;
+  if (!['customer', 'driver'].includes(role)) throw invalid('role must be customer or driver');
+  res.json(await tripService.list(role, req.user.id));
+});
+
+export const getTrip = asyncHandler(async (req, res) => {
+  res.json(await tripService.get(req.params.requestId, req.user));
+});
+
+export const startDriving = asyncHandler(async (req, res) => {
+  res.json(await tripService.advance(req.params.requestId, 'on-the-way', req.user));
+});
+
+export const pickUp = asyncHandler(async (req, res) => {
+  res.json(await tripService.advance(req.params.requestId, 'in-transit', req.user));
+});
+
+export const deliver = asyncHandler(async (req, res) => {
+  const { file } = await parseUpload(req);
+  const reference = await saveProofPhoto(req.params.requestId, file);
+  try {
+    res.json(await tripService.advance(
+      req.params.requestId, 'delivered', req.user, { proofPhotoRef: reference },
+    ));
+  } catch (error) {
+    await import('node:fs/promises').then((fs) => fs.unlink(reference).catch(() => {}));
+    throw error;
+  }
+});
+
+export const confirmPickup = asyncHandler(async (req, res) => {
+  res.json(await tripService.confirmPickup(req.params.requestId, req.user.id));
+});
+
+export const completeTrip = asyncHandler(async (req, res) => {
+  res.json(await tripService.advance(req.params.requestId, 'completed', req.user));
+});
+
+export const rateDriver = asyncHandler(async (req, res) => {
+  res.json(await tripService.rate(req.params.requestId, req.user.id, req.body));
+});
+
+export const proofPhoto = asyncHandler(async (req, res) => {
+  const reference = await tripService.proofPhoto(req.params.requestId, req.user);
+  const { content, mime } = await readProofPhoto(reference);
+  res.type(mime).send(content);
+});
+
+/** GET /api/drivers/me/jobs */
+export const driverJobs = asyncHandler(async (req, res) => {
+  res.json(await negotiationService.listDriverJobs(req.user.id));
+});
+
+/** POST /api/drivers/me/capability */
+export const upsertCapability = asyncHandler(async (req, res) => {
+  const body = requireObject(req.body);
+  const data = {
+    vehicle: requireOneOf(body.vehicle, 'vehicle', VEHICLES),
+    latitude: body.latitude ?? null,
+    longitude: body.longitude ?? null,
+    openingAskPercent: body.openingAskPercent === undefined
+      ? 110
+      : requireInteger(body.openingAskPercent, 'openingAskPercent', { min: 100, max: 500 }),
+  };
+  if ((data.latitude === null) !== (data.longitude === null)) {
+    throw invalid('latitude and longitude must be supplied together');
+  }
+  res.status(201).json(await store.upsertDriverCapability(req.user.id, data));
+});
+
+/** GET /api/drivers/me/earnings */
+export const earnings = asyncHandler(async (req, res) => {
+  res.json(await earningsService.summary(req.user.id));
+});
+
+/** GET /api/drivers/me/earnings/history */
+export const earningsHistory = asyncHandler(async (req, res) => {
+  const limit = req.query.limit === undefined
+    ? 10
+    : Number.parseInt(req.query.limit, 10);
+  res.json(await earningsService.history(req.user.id, limit));
+});
+
+/** GET /api/events - server-sent negotiation, payment and trip updates. */
+export const events = asyncHandler(async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  const unsubscribe = subscribe(req.user.id, (event) => {
+    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  });
+  res.write(': connected\n\n');
+  req.on('close', unsubscribe);
+});

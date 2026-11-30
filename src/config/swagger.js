@@ -59,11 +59,236 @@ const options = {
         },
         ErrorResponse: {
           type: "object",
+          description: "Standard error envelope returned by every API error",
           properties: {
-            error: { type: "string", example: "Bad Request" },
-            message: { type: "string", example: "Validation failed" },
-            timestamp: { type: "string", format: "date-time" },
-            details: { type: "object", nullable: true },
+            error: {
+              type: "object",
+              properties: {
+                code: { type: "string", example: "VALIDATION_ERROR" },
+                message: { type: "string", example: "Validation failed" },
+                timestamp: { type: "string", format: "date-time" },
+                details: { type: "object", nullable: true },
+              },
+            },
+          },
+        },
+        Contact: {
+          type: "object",
+          required: ["name", "phone"],
+          properties: {
+            name: { type: "string", example: "Alice Uwimana" },
+            phone: { type: "string", example: "+250788000111", description: "Rwanda phone number; accepts local 07xxxxxxxx format" },
+          },
+        },
+        GeoPoint: {
+          type: "object",
+          properties: {
+            latitude: { type: "number", example: -1.9441 },
+            longitude: { type: "number", example: 30.0619 },
+          },
+        },
+        DeliveryJobRequest: {
+          type: "object",
+          required: ["service", "size", "pickupContact", "receiverContact", "pickup", "destination", "previewConfirmed"],
+          properties: {
+            service: { type: "string", enum: ["parcel", "cargo"], example: "parcel" },
+            parcelDirection: { type: "string", enum: ["send", "receive"], nullable: true, description: "Required for parcel jobs" },
+            size: { type: "string", enum: ["Small", "Medium", "Large"], example: "Small" },
+            vehicle: { type: "string", enum: ["moto", "cab", "hilux"], nullable: true, description: "Cargo jobs always use hilux" },
+            pickup: { type: "string", example: "Kigali City" },
+            destination: { type: "string", example: "Gasabo" },
+            pickupPoint: { $ref: "#/components/schemas/GeoPoint" },
+            destinationPoint: { $ref: "#/components/schemas/GeoPoint" },
+            pickupContact: { $ref: "#/components/schemas/Contact" },
+            receiverContact: { $ref: "#/components/schemas/Contact" },
+            roadRoute: {
+              type: "object",
+              description: "Optional server-supplied route; client values are used for pricing only as a hint",
+              properties: {
+                distanceMeters: { type: "integer", example: 8500 },
+                durationSeconds: { type: "integer", example: 1800 },
+              },
+            },
+            urgent: { type: "boolean", default: false },
+            packaging: { type: "boolean", default: false },
+            method: { type: "string", enum: ["pickup", "collection"], nullable: true },
+            description: { type: "string", example: "Documents" },
+            notes: { type: "string", example: "Call on arrival" },
+            bookingSource: { type: "string", enum: ["shop"], nullable: true, description: "Shop bookings do not create a delivery trip" },
+            previewConfirmed: { type: "boolean", description: "Must be true before negotiation can start", example: true },
+          },
+        },
+        DeliveryJob: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            customerId: { type: "string", format: "uuid" },
+            service: { type: "string", example: "parcel" },
+            size: { type: "string", example: "Small" },
+            pickup: { type: "string" },
+            destination: { type: "string" },
+            previewConfirmed: { type: "boolean" },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        OfferRequest: {
+          type: "object",
+          required: ["amount"],
+          properties: {
+            amount: { type: "integer", minimum: 1, example: 3000, description: "Whole RWF; must be at least the negotiation minimum fare" },
+          },
+        },
+        Offer: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            driverId: { type: "string", format: "uuid" },
+            by: { type: "string", enum: ["customer", "driver"] },
+            amount: { type: "integer", example: 3000 },
+            status: { type: "string", enum: ["pending", "accepted", "countered", "declined", "expired"] },
+            carriedFrom: { type: "string", format: "uuid", nullable: true },
+            expiresAt: { type: "string", format: "date-time", nullable: true },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        Negotiation: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            requestId: { type: "string", format: "uuid" },
+            minimumFare: { type: "integer", example: 2500 },
+            status: { type: "string", enum: ["open", "locked"] },
+            assignment: {
+              type: "object",
+              properties: {
+                order: { type: "array", items: { type: "string", format: "uuid" } },
+                basis: { type: "string", enum: ["cheapest", "nearest"] },
+                currentDriverId: { type: "string", format: "uuid", nullable: true },
+                triedDriverIds: { type: "array", items: { type: "string" } },
+              },
+            },
+            messageCounts: {
+              type: "object",
+              properties: {
+                customer: { type: "integer", maximum: 3 },
+                driver: { type: "integer", maximum: 3 },
+              },
+            },
+            lockedFare: { type: "integer", nullable: true },
+            lockedOfferId: { type: "string", format: "uuid", nullable: true },
+            offers: { type: "array", items: { $ref: "#/components/schemas/Offer" } },
+          },
+        },
+        DriverCapabilityRequest: {
+          type: "object",
+          required: ["vehicle"],
+          properties: {
+            vehicle: { type: "string", enum: ["moto", "cab", "hilux"], example: "moto" },
+            latitude: { type: "number", nullable: true, example: -1.9441 },
+            longitude: { type: "number", nullable: true, example: 30.0619 },
+            openingAskPercent: { type: "integer", minimum: 100, maximum: 500, default: 110 },
+          },
+        },
+        PaymentRequest: {
+          type: "object",
+          required: ["method", "phone"],
+          properties: {
+            method: { type: "string", enum: ["mtn_momo", "airtel_money"], example: "mtn_momo" },
+            phone: { type: "string", example: "0788000111" },
+          },
+        },
+        TipRequest: {
+          allOf: [
+            { $ref: "#/components/schemas/PaymentRequest" },
+            {
+              type: "object",
+              required: ["amount"],
+              properties: { amount: { type: "integer", minimum: 1, maximum: 100000, example: 500 } },
+            },
+          ],
+        },
+        PaymentAttempt: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            method: { type: "string", example: "mtn_momo" },
+            phone: { type: "string" },
+            amount: { type: "integer" },
+            status: { type: "string", enum: ["initiated", "pending", "succeeded", "failed", "cancelled"] },
+            providerRef: { type: "string", nullable: true },
+            failureReason: { type: "string", nullable: true },
+            expiresAt: { type: "string", format: "date-time", nullable: true },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        Payment: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            requestId: { type: "string", format: "uuid" },
+            scope: { type: "string", enum: ["delivery", "tip"] },
+            amount: { type: "integer" },
+            status: { type: "string", enum: ["none", "initiated", "pending", "succeeded", "failed", "cancelled"] },
+            attempts: { type: "array", items: { $ref: "#/components/schemas/PaymentAttempt" } },
+          },
+        },
+        MobileMoneyWebhook: {
+          type: "object",
+          required: ["eventId", "attemptId", "status"],
+          properties: {
+            eventId: { type: "string", example: "provider-event-123" },
+            provider: { type: "string", enum: ["mtn_momo", "airtel_money"], example: "mtn_momo" },
+            attemptId: { type: "string", format: "uuid" },
+            status: { type: "string", enum: ["succeeded", "failed"] },
+            providerRef: { type: "string", example: "MTN-REF-123" },
+            failureReason: { type: "string", nullable: true },
+          },
+        },
+        Trip: {
+          type: "object",
+          properties: {
+            requestId: { type: "string", format: "uuid" },
+            driverId: { type: "string", format: "uuid" },
+            total: { type: "integer" },
+            negotiated: { type: "integer" },
+            driverFare: { type: "integer" },
+            status: { type: "string", enum: ["booked", "on-the-way", "in-transit", "delivered", "completed"] },
+            history: { type: "array", items: { type: "object" } },
+            pickupConfirmedAt: { type: "string", format: "date-time", nullable: true },
+            proofPhoto: { type: "string", nullable: true },
+            tip: { type: "integer" },
+            rating: { type: "object", nullable: true, properties: { stars: { type: "integer" }, review: { type: "string", nullable: true }, at: { type: "string", format: "date-time" } } },
+            completedAt: { type: "string", format: "date-time", nullable: true },
+          },
+        },
+        RatingRequest: {
+          type: "object",
+          required: ["stars"],
+          properties: {
+            stars: { type: "integer", minimum: 1, maximum: 5, example: 5 },
+            review: { type: "string", maxLength: 500, example: "Great service" },
+          },
+        },
+        EarningsSummary: {
+          type: "object",
+          properties: {
+            today: { type: "integer", example: 3000 },
+            thisWeek: { type: "integer", example: 3000 },
+            allTime: { type: "integer", example: 3000 },
+            deliveries: { type: "integer", example: 1 },
+            averageRating: { type: "number", example: 5 },
+            ratingCount: { type: "integer", example: 1 },
+          },
+        },
+        EarningsHistoryEntry: {
+          type: "object",
+          properties: {
+            requestId: { type: "string", format: "uuid" },
+            date: { type: "string", format: "date-time" },
+            destination: { type: "string" },
+            fare: { type: "integer" },
+            tip: { type: "integer" },
+            total: { type: "integer" },
           },
         },
         PriceOffer: {
@@ -146,6 +371,87 @@ const options = {
           },
         },
       },
+      parameters: {
+        RequestId: {
+          in: "path",
+          name: "id",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+          description: "Delivery request id",
+        },
+        NegotiationId: {
+          in: "path",
+          name: "id",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+          description: "Negotiation id",
+        },
+        OfferId: {
+          in: "path",
+          name: "id",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+          description: "Offer id",
+        },
+      },
+      responses: {
+        ApiError: {
+          description: "Error response",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        BadRequest: {
+          description: "Invalid request",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        Unauthorized: {
+          description: "Missing or invalid bearer token / signature",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        Forbidden: {
+          description: "The signed-in user cannot perform this action",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        NotFound: {
+          description: "Resource not found",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        Conflict: {
+          description: "The resource is in a conflicting state",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+        UnprocessableEntity: {
+          description: "Validation failed",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ErrorResponse" },
+            },
+          },
+        },
+      },
     },
     tags: [
       { 
@@ -164,6 +470,11 @@ const options = {
       { name: "Offers", description: "Driver price offers and negotiations" },
       { name: "Negotiation", description: "Price negotiation between customers and drivers" },
       { name: "Payments", description: "Payment methods and transactions" },
+      { name: "Delivery Requests", description: "Create and retrieve preview delivery requests" },
+      { name: "Driver Workspace", description: "Driver jobs, capability and earnings" },
+      { name: "Trips", description: "Trip lifecycle, proof photos, ratings and tips" },
+      { name: "Realtime", description: "Server-sent event subscriptions" },
+      { name: "Webhooks", description: "Signed provider callbacks" },
     ],
   },
   apis: ["./src/app.js", "./src/routes/**/*.js", "./src/controllers/**/*.js"],

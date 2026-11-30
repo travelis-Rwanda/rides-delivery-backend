@@ -1,17 +1,19 @@
 import prisma from "../db/prisma.js";
 import { getDriverInfo } from "../services/ridesPlatformService.js";
+import { asyncHandler } from "../errors.js";
 import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
 } from "../utils/errors.js";
+import negotiationService from "../services/negotiationService.js";
 
-async function getDbUserByRidesUserId(ridesUserId) {
-  if (ridesUserId == null) return null;
-  return prisma.user.findUnique({
-    where: { ridesUserId: String(ridesUserId) },
-  });
+// The auth middleware puts the local database user id on req.user.id.
+// Looking up by ridesUserId here broke every request from the mobile app.
+async function getDbUser(userId) {
+  if (userId == null) return null;
+  return prisma.user.findUnique({ where: { id: String(userId) } });
 }
 
 function getDriverVehicleType(driverInfo) {
@@ -51,7 +53,7 @@ export async function submitPriceOffer(req, res, next) {
     const { requestId } = req.params;
     const { offeredPriceRWF } = req.body || {};
 
-    const driver = await getDbUserByRidesUserId(req.user?.id);
+    const driver = await getDbUser(req.user?.id);
     if (!driver) {
       throw new ForbiddenError("Driver profile not found");
     }
@@ -198,7 +200,7 @@ export async function submitPriceOffer(req, res, next) {
 export async function getPriceOffers(req, res, next) {
   try {
     const { requestId } = req.params;
-    const dbUser = await getDbUserByRidesUserId(req.user?.id);
+    const dbUser = await getDbUser(req.user?.id);
     if (!dbUser) {
       throw new ForbiddenError("User profile not found");
     }
@@ -243,7 +245,7 @@ export async function getPriceOffers(req, res, next) {
 export async function acceptPriceOffer(req, res, next) {
   try {
     const { requestId, offerId } = req.params;
-    const customer = await getDbUserByRidesUserId(req.user?.id);
+    const customer = await getDbUser(req.user?.id);
     if (!customer) {
       throw new ForbiddenError("Customer profile not found");
     }
@@ -399,3 +401,25 @@ export async function acceptPriceOffer(req, res, next) {
     return next(err);
   }
 }
+
+/* ------------------------------------------------------------------------- *
+ * Mobile-preview negotiation offers
+ * ------------------------------------------------------------------------- */
+
+/** POST /api/offers/:id/accept */
+export const acceptCounterOffer = asyncHandler(async (req, res) => {
+  res.json(await negotiationService.accept({
+    offerId: req.params.id,
+    caller: req.user.id,
+    role: req.user.role,
+  }));
+});
+
+/** POST /api/offers/:id/decline */
+export const declineCounterOffer = asyncHandler(async (req, res) => {
+  res.json(await negotiationService.decline({
+    offerId: req.params.id,
+    caller: req.user.id,
+    role: req.user.role,
+  }));
+});

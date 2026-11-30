@@ -385,3 +385,176 @@ model Dispute {
   @@index([raisedAt])
   @@map("disputes")
 }
+
+// ---------------------------------------------------------------------------
+// Handover specification models (mobile preview replacement)
+// These tables are additive. The legacy delivery/order tables above are left
+// untouched so existing routes keep working while the v1 API is rolled out.
+// All money fields are whole RWF integers.
+// ---------------------------------------------------------------------------
+
+model DeliveryJob {
+  id                    String          @id @default(uuid())
+  customerId            String
+  service               String          // parcel | cargo
+  parcelDirection       String?         // send | receive (parcel only)
+  pickup                String
+  destination           String
+  pickupLatitude        Float?
+  pickupLongitude       Float?
+  destinationLatitude   Float?
+  destinationLongitude  Float?
+  roadDistanceMeters    Int?
+  roadDurationSeconds   Int?
+  size                  String          // Small | Medium | Large
+  vehicle               String?         // moto | cab | hilux
+  urgent                Boolean         @default(false)
+  packaging             Boolean         @default(false)
+  pickupContactName     String
+  pickupContactPhone    String
+  receiverContactName   String
+  receiverContactPhone  String
+  method                String?         // pickup | collection
+  description           String?
+  notes                 String?
+  bookingSource         String?         // shop, when tracked by the shop flow
+  previewConfirmed      Boolean         @default(false)
+  createdAt             DateTime        @default(now())
+
+  negotiation           Negotiation?
+  payments              Payment[]
+  trip                  Trip?
+
+  @@index([customerId])
+  @@index([bookingSource])
+  @@index([createdAt])
+  @@map("handover_delivery_jobs")
+}
+
+model Negotiation {
+  id                String      @id @default(uuid())
+  requestId         String      @unique
+  minimumFare       Int
+  status            String      @default("open") // open | locked
+  assignmentOrder   Json
+  basis             String      // nearest | cheapest
+  currentDriverId   String?
+  triedDriverIds    Json
+  lockedFare        Int?
+  lockedOfferId     String?
+  customerMessages  Int         @default(0)
+  driverMessages    Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  job               DeliveryJob @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  offers            Offer[]
+
+  @@index([currentDriverId])
+  @@index([status])
+  @@map("handover_negotiations")
+}
+
+model Offer {
+  id              String      @id @default(uuid())
+  negotiationId   String
+  driverId        String
+  author          String      // driver | customer
+  amount          Int
+  status          String      @default("pending") // pending|accepted|countered|declined|expired
+  carriedFrom     String?
+  expiresAt       DateTime?
+  createdAt       DateTime    @default(now())
+
+  negotiation     Negotiation @relation(fields: [negotiationId], references: [id], onDelete: Cascade)
+
+  @@index([negotiationId, status])
+  @@index([driverId])
+  @@index([expiresAt])
+  @@map("handover_offers")
+}
+
+model Payment {
+  id                String            @id // requestId or "<requestId>:tip"
+  requestId         String
+  scope             String            // delivery | tip
+  amount            Int
+  status            String            @default("none") // none|initiated|pending|succeeded|failed|cancelled
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  job               DeliveryJob       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  attempts          PaymentAttempt[]
+
+  @@unique([requestId, scope])
+  @@index([status])
+  @@map("handover_payments")
+}
+
+model PaymentAttempt {
+  id              String      @id @default(uuid())
+  paymentId       String
+  provider        String      // mtn_momo | airtel_money
+  phone           String
+  amount          Int
+  status          String      @default("initiated") // initiated|pending|succeeded|failed|cancelled
+  providerRef     String?
+  failureReason   String?
+  expiresAt       DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  payment         Payment     @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, status])
+  @@index([expiresAt])
+  @@map("handover_payment_attempts")
+}
+
+model WebhookEvent {
+  id            String      @id @default(uuid())
+  eventId       String      @unique
+  provider      String
+  payload       Json
+  receivedAt    DateTime    @default(now())
+  processedAt   DateTime?
+
+  @@map("handover_webhook_events")
+}
+
+model Trip {
+  id                  String      @id @default(uuid())
+  requestId           String      @unique
+  driverId            String
+  total               Int
+  negotiated          Int
+  driverFare          Int
+  status              String      @default("booked") // booked|on-the-way|in-transit|delivered|completed
+  history             Json
+  pickupConfirmedAt   DateTime?
+  proofPhotoRef       String?
+  tip                 Int         @default(0)
+  ratingStars         Int?
+  ratingReview        String?
+  ratingAt            DateTime?
+  createdAt           DateTime    @default(now())
+  completedAt         DateTime?
+
+  job                 DeliveryJob @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, status])
+  @@index([completedAt])
+  @@map("handover_trips")
+}
+
+model DriverCapability {
+  userId             String    @id
+  vehicle            String    // moto | cab | hilux
+  latitude           Float?
+  longitude          Float?
+  openingAskPercent  Int       @default(110)
+  updatedAt          DateTime  @updatedAt
+
+  @@index([vehicle])
+  @@map("handover_driver_capabilities")
+}
