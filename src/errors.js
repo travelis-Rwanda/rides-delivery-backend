@@ -177,13 +177,9 @@ export {
   errorHandler,
   notFoundHandler,
   asyncHandler,
-<<<<<<< HEAD
-};
-=======
   problem,
   invalid,
   conflict,
   forbidden,
   missing,
 };
->>>>>>> 8f22595 (feat: complete handover API, smoke tests and endpoint documentation)
