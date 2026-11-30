@@ -1,6 +1,14 @@
 import rateLimit from "express-rate-limit";
 import config from "../config/index.js";
 
+// Build the response at request time: a shared object would freeze the
+// timestamp at server startup and report stale times on every 429.
+const rateLimitMessage = (message) => () => ({
+  error: "Too Many Requests",
+  message,
+  timestamp: new Date().toISOString(),
+});
+
 /**
  * Rate limiter for authenticated users
  * 100 requests per minute
@@ -8,11 +16,7 @@ import config from "../config/index.js";
 const authenticatedLimiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.authenticated,
-  message: {
-    error: "Too Many Requests",
-    message: "Too many requests from this account, please try again later",
-    timestamp: new Date().toISOString(),
-  },
+  message: rateLimitMessage("Too many requests from this account, please try again later"),
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => !req.user,
@@ -26,11 +30,7 @@ const authenticatedLimiter = rateLimit({
 const unauthenticatedLimiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.unauthenticated,
-  message: {
-    error: "Too Many Requests",
-    message: "Too many requests from this IP, please try again later",
-    timestamp: new Date().toISOString(),
-  },
+  message: rateLimitMessage("Too many requests from this IP, please try again later"),
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => !!req.user,
@@ -56,11 +56,7 @@ function rateLimiter(req, res, next) {
 const strictLimiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: 10,
-  message: {
-    error: "Too Many Requests",
-    message: "Too many attempts, please try again later",
-    timestamp: new Date().toISOString(),
-  },
+  message: rateLimitMessage("Too many attempts, please try again later"),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => req.user?.id || req.ip,

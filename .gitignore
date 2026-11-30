@@ -5,6 +5,7 @@ yarn.lock
 
 
 *.md
+!docs/*.md
 
 # Environment variables
 .env
@@ -15,6 +16,9 @@ yarn.lock
 coverage/
 *.test.js.snap
 
+
+# Uploaded proof photos
+uploads/
 
 # Logs
 logs/

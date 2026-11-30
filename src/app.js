@@ -20,8 +20,13 @@ app.use(cors());
 // Logging middleware
 app.use(morgan(config.nodeEnv === "production" ? "combined" : "dev"));
 
-// Body parsing middleware
-app.use(express.json());
+// Body parsing middleware. Keep the raw bytes so signed Mobile Money webhooks
+// can be verified against exactly what the provider sent.
+app.use(express.json({
+  verify: (req, _res, buffer) => {
+    req.rawBody = buffer;
+  },
+}));
 app.use(express.urlencoded({ extended: true }));
 
 // Optional authentication (adds user context if token is present)

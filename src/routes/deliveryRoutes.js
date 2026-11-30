@@ -182,7 +182,7 @@ router.post("/", authenticate, requireRole("customer"), createDelivery);
  *         name: status
  *         schema:
  *           type: string
- *           enum: [open, negotiating, confirmed, preparing, ready_for_pickup, out_for_delivery, delivered, cancelled]
+ *           enum: [open, negotiating, confirmed, preparing, ready_for_pickup, out_for_delivery, delivered, rejected, failed, returning, returned, cancelled, refund_requested, refund_processed, disputed, completed, in_progress]
  *         description: Filter by status
  *       - in: query
  *         name: category
@@ -219,6 +219,8 @@ router.post("/", authenticate, requireRole("customer"), createDelivery);
  *                   type: object
  *       401:
  *         description: Unauthorized
+ *       422:
+ *         description: Invalid query parameters
  */
 router.get("/", authenticate, getAllDeliveries);
 

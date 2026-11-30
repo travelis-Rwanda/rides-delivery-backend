@@ -6,11 +6,12 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "test": "jest --coverage",
-    "test:watch": "jest --watch",
-    "migrate": "knex migrate:latest",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
+    "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
+    "migrate": "prisma migrate deploy",
+    "migrate:dev": "prisma migrate dev",
     "migrate:rollback": "knex migrate:rollback",
-    "migrate:make": "knex migrate:make",
+    "migrate:make": "prisma migrate dev --create-only",
     "build:ts": "tsc",
     "watch:ts": "tsc --watch",
     "prisma:generate": "prisma generate",
@@ -33,6 +34,7 @@
     "dotenv": "^16.3.1",
     "express": "^4.18.2",
     "express-rate-limit": "^7.1.5",
+    "formidable": "^2.1.5",
     "helmet": "^7.1.0",
     "ioredis": "^5.3.2",
     "joi": "^17.11.0",
@@ -58,7 +60,8 @@
     "coverageDirectory": "coverage",
     "collectCoverageFrom": [
       "src/**/*.js",
-      "!src/index.js"
+      "!src/index.js",
+      "!src/generated/**"
     ],
     "testMatch": [
       "**/__tests__/**/*.test.js"

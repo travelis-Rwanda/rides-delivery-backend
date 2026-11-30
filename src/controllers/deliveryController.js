@@ -5,6 +5,28 @@
 
 import prisma from '../db/index.js';
 import { AppError, ValidationError, NotFoundError } from '../errors.js';
+import { createJob, assertJobAccess } from '../services/requestService.js';
+
+const VALID_CATEGORIES = ['Parcel', 'Restaurant', 'Shop', 'Cargo'];
+const VALID_STATUSES = [
+  'open',
+  'negotiating',
+  'confirmed',
+  'preparing',
+  'ready_for_pickup',
+  'out_for_delivery',
+  'delivered',
+  'rejected',
+  'failed',
+  'returning',
+  'returned',
+  'cancelled',
+  'refund_requested',
+  'refund_processed',
+  'disputed',
+  'completed',
+  'in_progress',
+];
 
 /**
  * Create a new delivery request (order)
@@ -42,9 +64,8 @@ export async function createDelivery(req, res, next) {
       throw new ValidationError('Delivery category is required', { field: 'category' });
     }
 
-    const validCategories = ['Parcel', 'Restaurant', 'Shop', 'Cargo'];
-    if (!validCategories.includes(category)) {
-      throw new ValidationError(`Category must be one of: ${validCategories.join(', ')}`, {
+    if (!VALID_CATEGORIES.includes(category)) {
+      throw new ValidationError(`Category must be one of: ${VALID_CATEGORIES.join(', ')}`, {
         field: 'category',
       });
     }
@@ -285,6 +306,29 @@ export async function getAllDeliveries(req, res, next) {
     const userRole = req.user.role;
     const { status, category, limit = 50, offset = 0 } = req.query;
 
+    const parsedLimit = Number(limit);
+    const parsedOffset = Number(offset);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+      throw new ValidationError('limit must be an integer between 1 and 100', {
+        field: 'limit',
+      });
+    }
+    if (!Number.isInteger(parsedOffset) || parsedOffset < 0) {
+      throw new ValidationError('offset must be a non-negative integer', {
+        field: 'offset',
+      });
+    }
+    if (status !== undefined && !VALID_STATUSES.includes(status)) {
+      throw new ValidationError(`status must be one of: ${VALID_STATUSES.join(', ')}`, {
+        field: 'status',
+      });
+    }
+    if (category !== undefined && !VALID_CATEGORIES.includes(category)) {
+      throw new ValidationError(`category must be one of: ${VALID_CATEGORIES.join(', ')}`, {
+        field: 'category',
+      });
+    }
+
     let whereClause = {};
 
     // Role-based filtering
@@ -322,8 +366,8 @@ export async function getAllDeliveries(req, res, next) {
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: parseInt(limit),
-      skip: parseInt(offset),
+      take: parsedLimit,
+      skip: parsedOffset,
     });
 
     const total = await prisma.deliveryRequest.count({ where: whereClause });
@@ -354,9 +398,9 @@ export async function getAllDeliveries(req, res, next) {
       data: formattedDeliveries,
       pagination: {
         total,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        hasMore: parseInt(offset) + formattedDeliveries.length < total,
+        limit: parsedLimit,
+        offset: parsedOffset,
+        hasMore: parsedOffset + formattedDeliveries.length < total,
       },
     });
   } catch (error) {
@@ -454,4 +498,32 @@ function calculateDistance(lat1, lon1, lat2, lon2) {
 
 function toRadians(degrees) {
   return degrees * (Math.PI / 180);
+}
+
+/* ------------------------------------------------------------------------- *
+ * Mobile-preview delivery jobs (integrated into /api/delivery-requests)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * POST /api/delivery-requests
+ * Create a preview delivery job with server-validated contacts and whole RWF
+ * money fields.
+ */
+export async function createDeliveryJob(req, res, next) {
+  try {
+    const job = await createJob(req.user.id, req.body);
+    res.status(201).json(job);
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/delivery-requests/:id */
+export async function getDeliveryJob(req, res, next) {
+  try {
+    const job = await assertJobAccess(req.params.id, req.user);
+    res.json(job);
+  } catch (error) {
+    next(error);
+  }
 }

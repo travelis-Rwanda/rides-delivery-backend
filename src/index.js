@@ -3,6 +3,11 @@ import "dotenv/config";
 import app from "./app.js";
 import config from "./config/index.js";
 import testDatabaseConnection from "./db/testConnection.js  ";
+import { startSweeper } from "./services/timerService.js";
+import negotiationService from "./services/negotiationService.js";
+import paymentService from "./services/paymentService.js";
+import { setOutcomeHandler } from "./services/mobileMoneyService.js";
+import { cleanupExpiredProofPhotos } from "./services/proofPhotoService.js";
 
 const PORT = config.port;
 
@@ -17,6 +22,15 @@ async function startServer() {
       );
       process.exit(1);
     }
+
+    // Server-owned clocks: simulated provider outcomes, offer expiry and
+    // payment expiry are all resolved here rather than on the phone.
+    setOutcomeHandler((payload) => paymentService.applyOutcome(payload));
+    startSweeper(async () => {
+      await negotiationService.expireDueOffers();
+      await paymentService.expireDueAttempts();
+      await cleanupExpiredProofPhotos();
+    });
 
     // Start Express server
     app.listen(PORT, () => {

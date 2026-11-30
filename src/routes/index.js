@@ -4,11 +4,16 @@ import deliveryRoutes from "./deliveryRoutes.js";
 import deliveryRequestRoutes from "./deliveryRequestRoutes.js";
 import bookingRoutes from "./bookingRoutes.js";
 import statusRoutes from "./statusRoutes.js";
+import previewRoutes from "./previewRoutes.js";
 
 const router = express.Router();
 
 // Authentication routes
 router.use("/auth", authRoutes);
+
+// Status tracking routes (merged into deliveries)
+// Mount before deliveryRoutes so /my-orders and /statistics are not captured by /:id
+router.use("/deliveries", statusRoutes);
 
 // Delivery order routes (CRUD operations)
 router.use("/deliveries", deliveryRoutes);
@@ -19,7 +24,8 @@ router.use("/delivery-requests", deliveryRequestRoutes);
 // Booking routes (payments)
 router.use("/bookings", bookingRoutes);
 
-// Status tracking routes (merged into deliveries)
-router.use("/deliveries", statusRoutes);
+// Mobile-preview delivery rules live on the same /api surface as everything
+// else. Mounted last so the existing delivery/booking routes win first.
+router.use("/", previewRoutes);
 
 export default router;

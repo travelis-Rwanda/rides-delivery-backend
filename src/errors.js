@@ -81,6 +81,7 @@ class ConflictError extends AppError {
 class ValidationError extends AppError {
   constructor(message = 'Validation Error', details = null) {
     super(message, 422);
+    this.code = 'VALIDATION_ERROR';
     this.details = details;
   }
 }
@@ -150,6 +151,19 @@ function asyncHandler(fn) {
   };
 }
 
+/**
+ * Stable error codes with explicit status codes. Used by the negotiation,
+ * payment and trip services so clients get 403 / 409 / 422 consistently.
+ */
+function problem(code, message, status, details) {
+  return new AppError(code, message, status, details);
+}
+
+const invalid = (message, details) => problem('VALIDATION_ERROR', message, 422, details);
+const conflict = (message, details) => problem('CONFLICT', message, 409, details);
+const forbidden = (message) => problem('FORBIDDEN', message, 403);
+const missing = (message) => problem('NOT_FOUND', message, 404);
+
 export {
   AppError,
   BadRequestError,
@@ -163,4 +177,9 @@ export {
   errorHandler,
   notFoundHandler,
   asyncHandler,
+  problem,
+  invalid,
+  conflict,
+  forbidden,
+  missing,
 };

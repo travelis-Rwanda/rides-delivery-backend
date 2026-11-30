@@ -5,13 +5,8 @@ import {
   ForbiddenError,
   NotFoundError,
 } from "../utils/errors.js";
-
-async function getDbUserByRidesUserId(ridesUserId) {
-  if (ridesUserId == null) return null;
-  return prisma.user.findUnique({
-    where: { ridesUserId: String(ridesUserId) },
-  });
-}
+import { requireObject } from "../utils/validation.js";
+import negotiationService from "../services/negotiationService.js";
 
 async function notifyUser(userId, event, payload) {
   try {
@@ -30,7 +25,11 @@ export async function requestLowerPrice(req, res, next) {
     const { requestId } = req.params;
     const { targetPriceRWF, message } = req.body || {};
 
-    const customer = await getDbUserByRidesUserId(req.user?.id);
+    // req.user.id is the local database user id set by the auth middleware.
+    const customer = await prisma.user.findUnique({
+      where: { id: req.user?.id },
+      select: { id: true, role: true },
+    });
     if (!customer) {
       throw new ForbiddenError("Customer profile not found");
     }
@@ -82,7 +81,6 @@ export async function requestLowerPrice(req, res, next) {
       },
     });
 
-    // Notify drivers who have submitted (pending or past) offers on this request
     const offers = await prisma.priceOffer.findMany({
       where: { deliveryRequestId: requestId },
       select: { driverId: true },
@@ -113,5 +111,65 @@ export async function requestLowerPrice(req, res, next) {
     });
   } catch (err) {
     return next(err);
+  }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Server-owned negotiation (matched offers, 20s clock, three messages each)
+ * ------------------------------------------------------------------------- */
+
+/** POST /api/delivery-requests/:requestId/negotiation */
+export async function startNegotiation(req, res, next) {
+  try {
+    res.status(201).json(await negotiationService.start(
+      req.params.requestId || req.params.id, req.user.id,
+    ));
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/delivery-requests/:requestId/negotiation */
+export async function getNegotiation(req, res, next) {
+  try {
+    res.json(await negotiationService.get(
+      req.params.requestId || req.params.id, req.user,
+    ));
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /api/delivery-requests/:requestId/negotiation/offers */
+export async function sendCounterOffer(req, res, next) {
+  try {
+    const body = requireObject(req.body);
+    let negotiationId = body.negotiationId || req.params.id || req.params.requestId;
+    // Both /delivery-requests/:id/negotiation/offers and
+    // /negotiations/:id/offers use :id, but only the latter carries a
+    // negotiation id. Resolve the request-id form before calling the service.
+    if (!body.negotiationId && negotiationId) {
+      const byId = await prisma.negotiation.findUnique({
+        where: { id: negotiationId },
+        select: { id: true },
+      });
+      if (!byId) {
+        const requestId = req.params.requestId || req.params.id;
+        const byRequest = await prisma.negotiation.findUnique({
+          where: { requestId },
+          select: { id: true },
+        });
+        negotiationId = byRequest?.id || negotiationId;
+      }
+    }
+    const offer = await negotiationService.send({
+      negotiationId,
+      caller: req.user.id,
+      role: req.user.role,
+      amount: body.amount,
+    });
+    res.status(201).json(offer);
+  } catch (error) {
+    next(error);
   }
 }
