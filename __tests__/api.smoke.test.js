@@ -1,7 +1,7 @@
 /**
  * HTTP smoke coverage for every registered API endpoint.
  *
- * The Express app is imported once with its infrastructure replaced by small
+ * The native HTTP app is imported once with its infrastructure replaced by small
  * in-memory fakes (auth headers, Prisma, the handover store and the external
  * Rides Platform lookup). This exercises the real routes, controllers,
  * validation, services and error handling without requiring PostgreSQL, Redis

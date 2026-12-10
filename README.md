@@ -13,7 +13,7 @@ Backend system for courier and package delivery services integrated with the Rid
 
 ## Technology Stack
 
-- **Framework**: Express.js (Node.js)
+- **Runtime**: Node.js (built-in `node:http`, no web framework)
 - **Database**: PostgreSQL
 - **Migrations**: Knex.js
 - **Authentication**: JWT integration with Rides Platform
@@ -171,14 +171,15 @@ POST /api/delivery-requests/:id/tip-payments
 .
 ├── src/
 │   ├── config/           # Configuration files
-│   ├── middleware/       # Express middleware
+│   ├── middleware/       # Auth and rate-limit middleware
+│   ├── http/             # Native HTTP router, body parser and response helpers
 │   ├── routes/          # API routes
 │   ├── controllers/     # Request handlers
 │   ├── services/        # Business logic
 │   ├── models/          # Database queries
 │   ├── validators/      # Input validation schemas
 │   ├── utils/           # Utility functions
-│   ├── app.js           # Express app setup
+│   ├── app.js           # Native HTTP app setup
 │   └── index.js         # Application entry point
 ├── migrations/          # Database migrations
 ├── __tests__/          # Test files

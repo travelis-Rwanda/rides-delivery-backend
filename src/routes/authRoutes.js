@@ -3,7 +3,7 @@
  * User registration, login, and profile management
  */
 
-import express from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate } from "../middleware/auth.js";
 import {
   register,
@@ -14,7 +14,7 @@ import {
   toggleAvailability,
 } from "../controllers/authController.js";
 
-const router = express.Router();
+const router = createRouter();
 
 /**
  * @openapi

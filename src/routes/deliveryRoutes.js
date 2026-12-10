@@ -3,7 +3,7 @@
  * Order creation and management
  */
 
-import express from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import {
   createDelivery,
@@ -12,7 +12,7 @@ import {
   cancelDelivery,
 } from "../controllers/deliveryController.js";
 
-const router = express.Router();
+const router = createRouter();
 
 /**
  * @openapi

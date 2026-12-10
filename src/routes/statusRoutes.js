@@ -3,7 +3,7 @@
  * Order status tracking and management
  */
 
-import express from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate } from "../middleware/auth.js";
 import {
   updateDeliveryStatus,
@@ -12,7 +12,7 @@ import {
   getStatusStatistics,
 } from "../controllers/statusController.js";
 
-const router = express.Router();
+const router = createRouter();
 
 /**
  * @openapi

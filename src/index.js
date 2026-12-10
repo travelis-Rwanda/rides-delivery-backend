@@ -32,7 +32,7 @@ async function startServer() {
       await cleanupExpiredProofPhotos();
     });
 
-    // Start Express server
+    // Start the native node:http server
     app.listen(PORT, () => {
       console.log(`Rides Delivery Backend running on port ${PORT}`);
       console.log(`Environment: ${config.nodeEnv}`);

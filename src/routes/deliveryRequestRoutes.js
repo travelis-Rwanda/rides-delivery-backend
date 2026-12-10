@@ -1,4 +1,4 @@
-import express from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import {
   submitPriceOffer,
@@ -7,7 +7,7 @@ import {
 } from "../controllers/offerController.js";
 import { requestLowerPrice } from "../controllers/negotiationController.js";
 
-const router = express.Router();
+const router = createRouter();
 
 /**
  * @openapi

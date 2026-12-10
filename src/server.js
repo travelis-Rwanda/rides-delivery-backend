@@ -1,7 +1,7 @@
-// Loads the .env file first, so RIDES_AUTH_MODE is available everywhere
-require('dotenv').config();
+// Legacy entry point: load .env first so RIDES_AUTH_MODE is available everywhere.
+import 'dotenv/config';
 
-const app = require('./app');
+import app from './app.js';
 
 const PORT = process.env.PORT || 3000;
 

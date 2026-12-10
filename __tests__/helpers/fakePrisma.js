@@ -1,7 +1,7 @@
 /**
  * Small in-memory Prisma substitute used by the HTTP smoke suite.
  * It implements only the model operations the controllers actually call, so
- * the whole express app can be exercised without a live PostgreSQL instance.
+ * the whole HTTP app can be exercised without a live PostgreSQL instance.
  */
 import { randomUUID } from 'node:crypto';
 

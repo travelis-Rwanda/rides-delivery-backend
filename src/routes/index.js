@@ -1,4 +1,4 @@
-import express from "express";
+import { createRouter } from "../http/router.js";
 import authRoutes from "./authRoutes.js";
 import deliveryRoutes from "./deliveryRoutes.js";
 import deliveryRequestRoutes from "./deliveryRequestRoutes.js";
@@ -6,7 +6,7 @@ import bookingRoutes from "./bookingRoutes.js";
 import statusRoutes from "./statusRoutes.js";
 import previewRoutes from "./previewRoutes.js";
 
-const router = express.Router();
+const router = createRouter();
 
 // Authentication routes
 router.use("/auth", authRoutes);

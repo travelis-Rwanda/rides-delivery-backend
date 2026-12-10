@@ -1,11 +1,11 @@
-import express from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import {
   getBookingPayment,
   setBookingPaymentMethod,
 } from "../controllers/bookingPaymentController.js";
 
-const router = express.Router();
+const router = createRouter();
 
 /**
  * @openapi

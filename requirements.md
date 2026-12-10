@@ -2,7 +2,7 @@
 
 ## Introduction
 
-This document defines the requirements for a delivery backend system that extends the existing Rides platform to support courier and package delivery operations in Rwanda. The system manages delivery requests for parcels, restaurant food, shop products, and cargo with multi-driver negotiation, real-time tracking, and delivery completion. The system facilitates negotiation-based pricing where customers and drivers agree on delivery costs through a bidding process. The system integrates with the existing Rides authentication, user management, driver, and vehicle systems, and will be built using Express.js and PostgreSQL to provide RESTful APIs for mobile and web clients.
+This document defines the requirements for a delivery backend system that extends the existing Rides platform to support courier and package delivery operations in Rwanda. The system manages delivery requests for parcels, restaurant food, shop products, and cargo with multi-driver negotiation, real-time tracking, and delivery completion. The system facilitates negotiation-based pricing where customers and drivers agree on delivery costs through a bidding process. The system integrates with the existing Rides authentication, user management, driver, and vehicle systems, and will be built using Node.js (built-in http) and PostgreSQL to provide RESTful APIs for mobile and web clients.
 
 ## Glossary
 

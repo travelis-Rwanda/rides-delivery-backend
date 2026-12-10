@@ -1,43 +1,42 @@
-import express from "express";
-import helmet from "helmet";
-import cors from "cors";
-import morgan from "morgan";
-import swaggerUi from "swagger-ui-express";
+import http from "node:http";
 
 import config from "./config/index.js";
+import swaggerSpec from "./config/swagger.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
 import { optionalAuth } from "./middleware/auth.js";
 import { rateLimiter } from "./middleware/rateLimiter.js";
 import routes from "./routes/index.js";
-import swaggerSpec from "./config/swagger.js";
+import { bodyParser } from "./http/bodyParser.js";
+import { decorateRequest, decorateResponse } from "./http/context.js";
+import {
+  cors,
+  requestLogger,
+  securityHeaders,
+} from "./http/middleware.js";
+import { createRouter } from "./http/router.js";
+import { swaggerUiHandler } from "./http/swaggerUi.js";
 
-const app = express();
+const router = createRouter();
 
-// Security middleware
-app.use(helmet());
-app.use(cors());
+// Security and logging
+router.use(securityHeaders);
+router.use(cors);
+router.use(requestLogger);
 
-// Logging middleware
-app.use(morgan(config.nodeEnv === "production" ? "combined" : "dev"));
+// Body parsing. Keep the raw bytes so signed Mobile Money webhooks can be
+// verified against exactly what the provider sent. Multipart uploads are
+// streamed straight to formidable by the proof-photo controller.
+router.use(bodyParser);
 
-// Body parsing middleware. Keep the raw bytes so signed Mobile Money webhooks
-// can be verified against exactly what the provider sent.
-app.use(express.json({
-  verify: (req, _res, buffer) => {
-    req.rawBody = buffer;
-  },
-}));
-app.use(express.urlencoded({ extended: true }));
-
-// Optional authentication (adds user context if token is present)
-app.use(optionalAuth);
+// Optional authentication (adds user context if a token is present)
+router.use(optionalAuth);
 
 // Rate limiting (applies different limits based on authentication status)
-app.use(rateLimiter);
+router.use(rateLimiter);
 
 // Swagger API docs (keep updated with every new endpoint)
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
-app.get("/api-docs.json", (req, res) => res.json(swaggerSpec));
+router.get("/api-docs.json", (req, res) => res.json(swaggerSpec));
+router.use("/api-docs", swaggerUiHandler);
 
 /**
  * @openapi
@@ -49,7 +48,7 @@ app.get("/api-docs.json", (req, res) => res.json(swaggerSpec));
  *       200:
  *         description: Service is healthy
  */
-app.get("/health", (req, res) => {
+router.get("/health", (req, res) => {
   res.status(200).json({
     status: "ok",
     service: "rides-delivery-backend",
@@ -59,12 +58,27 @@ app.get("/health", (req, res) => {
 });
 
 // API routes
-app.use("/api", routes);
+router.use("/api", routes);
 
-// 404 handler
-app.use(notFoundHandler);
+// 404 and global error handlers
+router.use(notFoundHandler);
+router.use(errorHandler);
 
-// Global error handler
-app.use(errorHandler);
+/** Native node:http request listener with a `.listen()` helper. */
+const app = (req, res) => {
+  decorateRequest(req);
+  decorateResponse(res);
+
+  router(req, res, (error) => {
+    if (res.writableEnded) return;
+    if (error !== undefined) {
+      errorHandler(error, req, res, () => {});
+      return;
+    }
+    if (!res.headersSent) notFoundHandler(req, res, () => {});
+  });
+};
+
+app.listen = (...args) => http.createServer(app).listen(...args);
 
 export default app;
