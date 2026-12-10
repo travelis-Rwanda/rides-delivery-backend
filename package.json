@@ -4,8 +4,9 @@
   "description": "Delivery backend system for Rides platform - Rwanda market",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js",
     "dev": "nodemon src/index.js",
+    "start": "node src/index.js",
+    "build": "prisma generate"
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch",
     "migrate": "prisma migrate deploy",
