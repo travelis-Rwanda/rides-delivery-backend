@@ -1,7 +1,7 @@
 /**
  * HTTP smoke coverage for every registered API endpoint.
  *
- * The Express app is imported once with its infrastructure replaced by small
+ * The native HTTP app is imported once with its infrastructure replaced by small
  * in-memory fakes (auth headers, Prisma, the handover store and the external
  * Rides Platform lookup). This exercises the real routes, controllers,
  * validation, services and error handling without requiring PostgreSQL, Redis
@@ -141,6 +141,9 @@ let jobId;
 let negotiationId;
 let driverOfferId;
 let tipAttemptId;
+let sellerId;
+let sellerProductId;
+let sellerOrderId;
 
 beforeAll(async () => {
   const password = await bcrypt.hash('SecurePass123', 4);
@@ -231,6 +234,143 @@ describe('API smoke coverage', () => {
 
     const toggleForbidden = await request(app).post('/api/auth/toggle-availability').set(as('customer'));
     expect(toggleForbidden.status).toBe(403);
+  });
+
+  test('seller registration, product catalogue and customer purchase', async () => {
+    const registration = await request(app).post('/api/auth/register').send({
+      username: 'smoke_seller',
+      email: 'smoke.seller@example.com',
+      phoneNumber: '+250788999998',
+      password: 'SecurePass123',
+      role: 'seller',
+      sellerType: 'restaurant',
+      businessName: 'Smoke Kitchen',
+      businessDescription: 'Test meals',
+    });
+    expect(registration.status).toBe(201);
+    expect(registration.body.data.user.role).toBe('seller');
+    expect(registration.body.data.user.businessName).toBe('Smoke Kitchen');
+    sellerId = registration.body.data.user.id;
+    users.seller = { id: sellerId, role: 'seller' };
+
+    const missingBusiness = await request(app).post('/api/auth/register').send({
+      username: 'smoke_seller_no_business',
+      email: 'smoke.seller2@example.com',
+      phoneNumber: '+250788999997',
+      password: 'SecurePass123',
+      role: 'seller',
+    });
+    expect(missingBusiness.status).toBe(422);
+
+    const invalidSellerType = await request(app).post('/api/auth/register').send({
+      username: 'smoke_seller_bad_type',
+      email: 'smoke.seller3@example.com',
+      phoneNumber: '+250788999996',
+      password: 'SecurePass123',
+      role: 'seller',
+      sellerType: 'grocery',
+      businessName: 'Bad Type Store',
+    });
+    expect(invalidSellerType.status).toBe(422);
+
+    const forbiddenCreate = await request(app).post('/api/products').set(as('customer')).send({
+      name: 'Not allowed', category: 'Restaurant', priceRWF: 1000, stock: 1,
+    });
+    expect(forbiddenCreate.status).toBe(403);
+
+    const created = await request(app).post('/api/products').set(as('seller')).send({
+      name: 'Smoke Brochette',
+      category: 'Restaurant',
+      priceRWF: 3000,
+      stock: 10,
+      description: 'Grilled chicken',
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.sellerId).toBe(sellerId);
+    expect(created.body.data.priceRWF).toBe(3000);
+    sellerProductId = created.body.data.id;
+
+    const browse = await request(app).get('/api/products?category=Restaurant');
+    expect(browse.status).toBe(200);
+    expect(browse.body.data.some((product) => product.id === sellerProductId)).toBe(true);
+
+    const detail = await request(app).get(`/api/products/${sellerProductId}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.name).toBe('Smoke Brochette');
+
+    const myProducts = await request(app).get('/api/products/my').set(as('seller'));
+    expect(myProducts.status).toBe(200);
+    expect(myProducts.body.data.some((product) => product.id === sellerProductId)).toBe(true);
+
+    const storefront = await request(app).get(`/api/sellers/${sellerId}`);
+    expect(storefront.status).toBe(200);
+    expect(storefront.body.data.businessName).toBe('Smoke Kitchen');
+
+    const updated = await request(app).patch(`/api/products/${sellerProductId}`)
+      .set(as('seller')).send({ stock: 10, priceRWF: 3200 });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.priceRWF).toBe(3200);
+
+    const tooMany = await request(app).post('/api/deliveries').set(as('customer')).send({
+      ...legacyOrder,
+      items: [{ productId: sellerProductId, quantity: 11 }],
+    });
+    expect(tooMany.status).toBe(409);
+    expect(tooMany.body.error.code).toBe('INSUFFICIENT_STOCK');
+
+    const stockUnchanged = await request(app).get(`/api/products/${sellerProductId}`);
+    expect(stockUnchanged.body.data.stock).toBe(10);
+
+    const order = await request(app).post('/api/deliveries').set(as('customer')).send({
+      ...legacyOrder,
+      items: [{ productId: sellerProductId, quantity: 2 }],
+    });
+    expect(order.status).toBe(201);
+    expect(order.body.data.seller.id).toBe(sellerId);
+    expect(order.body.data.sellerSubtotalRWF).toBe(6400);
+    expect(order.body.data.items).toHaveLength(1);
+    expect(order.body.data.items[0].quantity).toBe(2);
+    sellerOrderId = order.body.data.id;
+
+    const sellerOrders = await request(app).get('/api/sellers/me/orders').set(as('seller'));
+    expect(sellerOrders.status).toBe(200);
+    expect(sellerOrders.body.data.some((entry) => entry.id === sellerOrderId)).toBe(true);
+
+    const sellerOrderDetail = await request(app).get(`/api/deliveries/${sellerOrderId}`)
+      .set(as('seller'));
+    expect(sellerOrderDetail.status).toBe(200);
+    expect(sellerOrderDetail.body.data.items).toHaveLength(1);
+
+    // A seller can only fulfil an order after a driver is confirmed.
+    await request(app).post(`/api/deliveries/${sellerOrderId}/status`)
+      .set(as('admin')).send({ status: 'negotiating' });
+    await request(app).post(`/api/deliveries/${sellerOrderId}/status`)
+      .set(as('admin')).send({ status: 'confirmed' });
+
+    const preparing = await request(app).post(`/api/deliveries/${sellerOrderId}/status`)
+      .set(as('seller')).send({ status: 'preparing' });
+    expect(preparing.status).toBe(200);
+    expect(preparing.body.data.newStatus).toBe('preparing');
+
+    const ready = await request(app).post(`/api/deliveries/${sellerOrderId}/status`)
+      .set(as('seller')).send({ status: 'ready_for_pickup' });
+    expect(ready.status).toBe(200);
+
+    const sellerCannotDrive = await request(app).post(`/api/deliveries/${sellerOrderId}/status`)
+      .set(as('seller')).send({ status: 'out_for_delivery' });
+    expect(sellerCannotDrive.status).toBe(403);
+
+    const cancelled = await request(app).delete(`/api/deliveries/${sellerOrderId}/cancel`)
+      .set(as('seller')).send({ reason: 'Out of stock' });
+    expect(cancelled.status).toBe(200);
+
+    const restocked = await request(app).get(`/api/products/${sellerProductId}`);
+    expect(restocked.body.data.stock).toBe(10);
+
+    const removed = await request(app).delete(`/api/products/${sellerProductId}`).set(as('seller'));
+    expect(removed.status).toBe(200);
+    const unavailable = await request(app).get(`/api/products/${sellerProductId}`);
+    expect(unavailable.body.data.isAvailable).toBe(false);
   });
 
   test('legacy delivery, status, offer and booking endpoints', async () => {

@@ -144,9 +144,10 @@ export async function updateDeliveryStatus(req, res, next) {
       // Authorization check
       const isCustomer = existingDelivery.customerId === userId;
       const isDriver = existingDelivery.booking?.driverId === userId;
+      const isSeller = existingDelivery.sellerId === userId;
       const isAdmin = userRole === 'admin';
 
-      if (!isCustomer && !isDriver && !isAdmin) {
+      if (!isCustomer && !isDriver && !isSeller && !isAdmin) {
         throw new ForbiddenError('You do not have permission to update this delivery status');
       }
 
@@ -161,6 +162,10 @@ export async function updateDeliveryStatus(req, res, next) {
 
       if (userRole === 'customer' && !customerStatuses.includes(status) && !isAdmin) {
         throw new ForbiddenError(`Customers can only cancel orders`);
+      }
+
+      if (userRole === 'seller' && !sellerStatuses.includes(status) && !isAdmin) {
+        throw new ForbiddenError(`Sellers can only set status to: ${sellerStatuses.join(', ')}`);
       }
 
       // Validate transition
@@ -245,6 +250,8 @@ export async function getDeliveryStatus(req, res, next) {
       where: { id },
       include: {
         customer: { select: { id: true, username: true } },
+        seller: { select: { id: true, username: true, sellerType: true, businessName: true } },
+        items: true,
         booking: {
           include: {
             driver: { select: { id: true, username: true } },
@@ -266,9 +273,10 @@ export async function getDeliveryStatus(req, res, next) {
     // Authorization check
     const isCustomer = delivery.customerId === userId;
     const isDriver = delivery.booking?.driverId === userId;
+    const isSeller = delivery.sellerId === userId;
     const isAdmin = userRole === 'admin';
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!isCustomer && !isDriver && !isSeller && !isAdmin) {
       throw new ForbiddenError('You do not have permission to view this delivery');
     }
 
@@ -303,6 +311,8 @@ export async function getDeliveryStatus(req, res, next) {
           id: delivery.customer.id,
           username: delivery.customer.username,
         },
+        seller: delivery.seller || null,
+        items: delivery.items || [],
         driver: delivery.booking?.driver ? {
           id: delivery.booking.driver.id,
           username: delivery.booking.driver.username,
@@ -332,6 +342,8 @@ export async function getMyOrders(req, res, next) {
       whereClause.booking = {
         driverId: userId,
       };
+    } else if (userRole === 'seller') {
+      whereClause.sellerId = userId;
     }
 
     if (status) {
@@ -342,6 +354,8 @@ export async function getMyOrders(req, res, next) {
       where: whereClause,
       include: {
         customer: { select: { id: true, username: true } },
+        seller: { select: { id: true, username: true, sellerType: true, businessName: true } },
+        items: true,
         booking: {
           include: {
             driver: { select: { id: true, username: true } },
@@ -371,6 +385,9 @@ export async function getMyOrders(req, res, next) {
         longitude: delivery.destinationLongitude,
       },
       customer: delivery.customer,
+      seller: delivery.seller || null,
+      sellerSubtotalRWF: delivery.sellerSubtotalRWF,
+      items: delivery.items || [],
       driver: delivery.booking?.driver || null,
       agreedPrice: delivery.booking?.agreedPriceRWF || null,
       createdAt: delivery.createdAt,
@@ -409,6 +426,8 @@ export async function getStatusStatistics(req, res, next) {
       whereClause.booking = {
         driverId: userId,
       };
+    } else if (userRole === 'seller') {
+      whereClause.sellerId = userId;
     }
 
     const statusCounts = await prisma.deliveryRequest.groupBy({

@@ -105,7 +105,7 @@ class InternalServerError extends AppError {
 }
 
 /**
- * Express error handler middleware
+ * Global error handler middleware
  * Builds the Req 18.1 envelope and handles both error patterns
  */
 function errorHandler(err, req, res, next) {

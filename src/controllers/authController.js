@@ -8,6 +8,57 @@ import jwt from 'jsonwebtoken';
 import prisma from '../db/index.js';
 import { AppError, ValidationError } from '../errors.js';
 
+const VALID_ROLES = ['customer', 'driver', 'seller', 'admin'];
+const VALID_SELLER_TYPES = ['restaurant', 'shop', 'individual', 'other'];
+
+/**
+ * Validate and normalise seller-only profile fields.
+ * Returns an object containing only the fields that were supplied.
+ */
+function parseSellerFields(body, { required = false } = {}) {
+  const { sellerType, businessName, businessDescription } = body;
+  const fields = {};
+
+  if (sellerType !== undefined && sellerType !== null) {
+    if (!VALID_SELLER_TYPES.includes(sellerType)) {
+      throw new ValidationError(`Seller type must be one of: ${VALID_SELLER_TYPES.join(', ')}`, {
+        field: 'sellerType',
+      });
+    }
+    fields.sellerType = sellerType;
+  } else if (required) {
+    throw new ValidationError(`Seller type is required and must be one of: ${VALID_SELLER_TYPES.join(', ')}`, {
+      field: 'sellerType',
+    });
+  }
+
+  if (businessName !== undefined && businessName !== null) {
+    const trimmed = String(businessName).trim();
+    if (trimmed.length < 2 || trimmed.length > 120) {
+      throw new ValidationError('Business name must be between 2 and 120 characters', {
+        field: 'businessName',
+      });
+    }
+    fields.businessName = trimmed;
+  } else if (required) {
+    throw new ValidationError('Business name is required for seller accounts', {
+      field: 'businessName',
+    });
+  }
+
+  if (businessDescription !== undefined && businessDescription !== null) {
+    const trimmed = String(businessDescription).trim();
+    if (trimmed.length > 2000) {
+      throw new ValidationError('Business description must be at most 2000 characters', {
+        field: 'businessDescription',
+      });
+    }
+    fields.businessDescription = trimmed;
+  }
+
+  return fields;
+}
+
 /**
  * Generate JWT token
  */
@@ -37,6 +88,9 @@ export async function register(req, res, next) {
       address,
       role,
       gender,
+      sellerType,
+      businessName,
+      businessDescription,
     } = req.body;
 
     // Validation
@@ -70,13 +124,17 @@ export async function register(req, res, next) {
     }
 
     // Validate role
-    const validRoles = ['customer', 'driver', 'admin'];
     const userRole = role || 'customer';
-    if (!validRoles.includes(userRole)) {
-      throw new ValidationError('Role must be one of: customer, driver, admin', {
+    if (!VALID_ROLES.includes(userRole)) {
+      throw new ValidationError(`Role must be one of: ${VALID_ROLES.join(', ')}`, {
         field: 'role',
       });
     }
+
+    // Sellers must describe their business (restaurant, shop or individual).
+    const sellerFields = userRole === 'seller'
+      ? parseSellerFields({ sellerType, businessName, businessDescription }, { required: true })
+      : {};
 
     // Check if user already exists
     const existingUser = await prisma.user.findFirst({
@@ -116,7 +174,8 @@ export async function register(req, res, next) {
         role: userRole,
         gender: gender || null,
         isActive: true,
-        isAvailable: userRole === 'driver' ? false : false,
+        isAvailable: false,
+        ...sellerFields,
       },
       select: {
         id: true,
@@ -126,6 +185,9 @@ export async function register(req, res, next) {
         address: true,
         role: true,
         gender: true,
+        sellerType: true,
+        businessName: true,
+        businessDescription: true,
         isAvailable: true,
         createdAt: true,
       },
@@ -222,6 +284,9 @@ export async function getProfile(req, res, next) {
         role: true,
         gender: true,
         categoryPreferences: true,
+        sellerType: true,
+        businessName: true,
+        businessDescription: true,
         isAvailable: true,
         isActive: true,
         createdAt: true,
@@ -247,7 +312,17 @@ export async function getProfile(req, res, next) {
  */
 export async function updateProfile(req, res, next) {
   try {
-    const { username, email, phoneNumber, address, gender, categoryPreferences } = req.body;
+    const {
+      username,
+      email,
+      phoneNumber,
+      address,
+      gender,
+      categoryPreferences,
+      sellerType,
+      businessName,
+      businessDescription,
+    } = req.body;
 
     const updateData = {};
 
@@ -311,6 +386,14 @@ export async function updateProfile(req, res, next) {
       updateData.categoryPreferences = categoryPreferences;
     }
 
+    // Seller business fields are only editable by seller accounts.
+    if (sellerType !== undefined || businessName !== undefined || businessDescription !== undefined) {
+      if (req.user.role !== 'seller') {
+        throw new AppError('FORBIDDEN', 'Only seller accounts can update business details', 403);
+      }
+      Object.assign(updateData, parseSellerFields({ sellerType, businessName, businessDescription }));
+    }
+
     const updatedUser = await prisma.user.update({
       where: { id: req.user.id },
       data: updateData,
@@ -323,6 +406,9 @@ export async function updateProfile(req, res, next) {
         role: true,
         gender: true,
         categoryPreferences: true,
+        sellerType: true,
+        businessName: true,
+        businessDescription: true,
         isAvailable: true,
         updatedAt: true,
       },

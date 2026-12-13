@@ -5,7 +5,7 @@
  * unknown /api/* path still reaches the application's 404 handler.
  */
 
-import { Router } from "express";
+import { createRouter } from "../http/router.js";
 import { authenticate, requireRole } from "../middleware/auth.js";
 import {
   createDeliveryJob,
@@ -44,7 +44,7 @@ import {
   events,
 } from "../controllers/statusController.js";
 
-const router = Router();
+const router = createRouter();
 
 /**
  * @openapi

@@ -1,7 +1,7 @@
 /**
  * Small in-memory Prisma substitute used by the HTTP smoke suite.
  * It implements only the model operations the controllers actually call, so
- * the whole express app can be exercised without a live PostgreSQL instance.
+ * the whole HTTP app can be exercised without a live PostgreSQL instance.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -15,6 +15,8 @@ export function createFakePrisma() {
     priceOffer: new Map(),
     booking: new Map(),
     paymentTransaction: new Map(),
+    product: new Map(),
+    orderItem: new Map(),
   };
 
   const insert = (table, data = {}) => {
@@ -32,6 +34,8 @@ export function createFakePrisma() {
     if (key === 'booking' && value) {
       return [...rows.booking.values()].find((booking) => booking.deliveryRequestId === value) || null;
     }
+    if (key === 'seller' && value) return rows.user.get(value) || null;
+    if (key === 'product' && value) return rows.product.get(value) || null;
     return null;
   };
 
@@ -52,6 +56,14 @@ export function createFakePrisma() {
           if (!condition.in.includes(value)) return false;
         } else if ('not' in condition) {
           if (value === condition.not) return false;
+        } else if ('gte' in condition) {
+          if (!(value >= condition.gte)) return false;
+        } else if ('lte' in condition) {
+          if (!(value <= condition.lte)) return false;
+        } else if ('gt' in condition) {
+          if (!(value > condition.gt)) return false;
+        } else if ('lt' in condition) {
+          if (!(value < condition.lt)) return false;
         } else if (!matches(findRelated(key, value), condition)) {
           return false;
         }
@@ -64,12 +76,30 @@ export function createFakePrisma() {
 
   const selectMany = (table, where) => [...rows[table].values()].filter((row) => matches(row, where));
 
+  const enrichProduct = (row) => {
+    if (!row) return null;
+    return clone({
+      ...row,
+      seller: rows.user.get(row.sellerId) || null,
+    });
+  };
+
+  const enrichOrderItem = (row) => {
+    if (!row) return null;
+    return clone({
+      ...row,
+      product: rows.product.get(row.productId) || null,
+    });
+  };
+
   const enrichDelivery = (row) => {
     if (!row) return null;
     const booking = [...rows.booking.values()].find((entry) => entry.deliveryRequestId === row.id);
     return clone({
       ...row,
       customer: rows.user.get(row.customerId) || null,
+      seller: row.sellerId ? rows.user.get(row.sellerId) || null : null,
+      items: selectMany('orderItem', { deliveryRequestId: row.id }).map(enrichOrderItem),
       booking: booking
         ? { ...booking, driver: rows.user.get(booking.driverId) || null }
         : null,
@@ -79,6 +109,22 @@ export function createFakePrisma() {
         user: rows.user.get(history.changedBy) || null,
       })),
     });
+  };
+
+  const applyProductPatch = (row, data = {}) => {
+    const patch = clone(data);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value && typeof value === 'object') {
+        if (typeof value.increment === 'number') {
+          row[key] = (row[key] || 0) + value.increment;
+          delete patch[key];
+        } else if (typeof value.decrement === 'number') {
+          row[key] = (row[key] || 0) - value.decrement;
+          delete patch[key];
+        }
+      }
+    }
+    Object.assign(row, patch, { updatedAt: new Date() });
   };
 
   let negotiationLookup = () => null;
@@ -116,7 +162,8 @@ export function createFakePrisma() {
     user: {
       findUnique: async ({ where }) => clone(rows.user.get(where.id)) || null,
       findFirst: async ({ where }) => selectMany('user', where)[0] || null,
-      findMany: async ({ where }) => selectMany('user', where),
+      findMany: async ({ where }) => selectMany('user', where).map(clone),
+      count: async ({ where }) => selectMany('user', where).length,
       create: async ({ data }) => insert('user', data),
       update: async ({ where, data }) => {
         const row = rows.user.get(where.id);
@@ -187,6 +234,28 @@ export function createFakePrisma() {
         Object.assign(row, clone(data), { updatedAt: new Date() });
         return clone(row);
       },
+    },
+    product: {
+      findUnique: async ({ where }) => enrichProduct(rows.product.get(where.id)),
+      findFirst: async ({ where }) => enrichProduct(selectMany('product', where)[0]),
+      findMany: async ({ where }) => selectMany('product', where).map(enrichProduct),
+      count: async ({ where }) => selectMany('product', where).length,
+      create: async ({ data }) => enrichProduct(insert('product', data)),
+      update: async ({ where, data }) => {
+        const row = rows.product.get(where.id);
+        if (!row) throw new Error(`fake prisma: product ${where.id} not found`);
+        applyProductPatch(row, data);
+        return enrichProduct(row);
+      },
+      updateMany: async ({ where, data }) => {
+        const matching = selectMany('product', where);
+        for (const row of matching) applyProductPatch(row, data);
+        return { count: matching.length };
+      },
+    },
+    orderItem: {
+      create: async ({ data }) => enrichOrderItem(insert('orderItem', data)),
+      findMany: async ({ where }) => selectMany('orderItem', where).map(enrichOrderItem),
     },
     negotiation: {
       findUnique: async ({ where }) => clone(negotiationLookup(where)) || null,

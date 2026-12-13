@@ -36,9 +36,17 @@ const options = {
             address: { type: "string", nullable: true, example: "KN 5 Ave, Kigali" },
             role: { 
               type: "string", 
-              enum: ["customer", "driver", "admin"],
+              enum: ["customer", "driver", "seller", "admin"],
               example: "customer"
             },
+            sellerType: {
+              type: "string",
+              enum: ["restaurant", "shop", "individual", "other"],
+              nullable: true,
+              description: "Only for seller accounts"
+            },
+            businessName: { type: "string", nullable: true, example: "Kigali Fresh Foods" },
+            businessDescription: { type: "string", nullable: true, example: "Groceries and fresh produce" },
             gender: {
               type: "string",
               enum: ["male", "female", "other", "prefer_not_to_say"],
@@ -70,6 +78,70 @@ const options = {
                 details: { type: "object", nullable: true },
               },
             },
+          },
+        },
+        Pagination: {
+          type: "object",
+          properties: {
+            total: { type: "integer", example: 12 },
+            limit: { type: "integer", example: 50 },
+            offset: { type: "integer", example: 0 },
+            hasMore: { type: "boolean", example: false },
+          },
+        },
+        Seller: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            username: { type: "string", example: "kigali_fresh" },
+            phoneNumber: { type: "string", example: "+250788123456" },
+            address: { type: "string", nullable: true, example: "Kimironko, Kigali" },
+            sellerType: { type: "string", enum: ["restaurant", "shop", "individual", "other"] },
+            businessName: { type: "string", example: "Kigali Fresh Foods" },
+            businessDescription: { type: "string", nullable: true },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+        Product: {
+          type: "object",
+          properties: {
+            id: { type: "string", format: "uuid" },
+            sellerId: { type: "string", format: "uuid" },
+            name: { type: "string", example: "Chicken brochette" },
+            description: { type: "string", nullable: true },
+            category: { type: "string", enum: ["Parcel", "Restaurant", "Shop", "Cargo"] },
+            priceRWF: { type: "integer", example: 3500, description: "Whole Rwandan Francs" },
+            imageUrl: { type: "string", nullable: true },
+            stock: { type: "integer", example: 20 },
+            isAvailable: { type: "boolean", example: true },
+            seller: { $ref: "#/components/schemas/Seller" },
+            createdAt: { type: "string", format: "date-time" },
+            updatedAt: { type: "string", format: "date-time" },
+          },
+        },
+        ProductRequest: {
+          type: "object",
+          required: ["name", "category", "priceRWF"],
+          properties: {
+            name: { type: "string", minLength: 2, maxLength: 150, example: "Chicken brochette" },
+            description: { type: "string", maxLength: 2000, nullable: true },
+            category: { type: "string", enum: ["Parcel", "Restaurant", "Shop", "Cargo"], example: "Restaurant" },
+            priceRWF: { type: "integer", minimum: 1, example: 3500 },
+            imageUrl: { type: "string", maxLength: 500, nullable: true },
+            stock: { type: "integer", minimum: 0, default: 0, example: 20 },
+            isAvailable: { type: "boolean", default: true },
+          },
+        },
+        ProductUpdateRequest: {
+          type: "object",
+          properties: {
+            name: { type: "string", minLength: 2, maxLength: 150 },
+            description: { type: "string", maxLength: 2000, nullable: true },
+            category: { type: "string", enum: ["Parcel", "Restaurant", "Shop", "Cargo"] },
+            priceRWF: { type: "integer", minimum: 1 },
+            imageUrl: { type: "string", maxLength: 500, nullable: true },
+            stock: { type: "integer", minimum: 0 },
+            isAvailable: { type: "boolean" },
           },
         },
         Contact: {
@@ -467,6 +539,8 @@ const options = {
         name: "Order Tracking", 
         description: "Real-time order status tracking and updates"
       },
+      { name: "Products", description: "Seller product catalogue management and browsing" },
+      { name: "Sellers", description: "Seller storefronts, directory and incoming orders" },
       { name: "Offers", description: "Driver price offers and negotiations" },
       { name: "Negotiation", description: "Price negotiation between customers and drivers" },
       { name: "Payments", description: "Payment methods and transactions" },
