@@ -13,6 +13,14 @@ enum UserRole {
   admin
   driver
   customer
+  seller
+}
+
+enum SellerType {
+  restaurant
+  shop
+  individual
+  other
 }
 
 enum Gender {
@@ -126,6 +134,12 @@ model User {
   categoryPreferences   DeliveryCategory[]  @default([])
   isAvailable           Boolean             @default(false) // For drivers
   isActive              Boolean             @default(true)
+
+  // Seller profile (restaurants, shops and individual sellers)
+  sellerType            SellerType?
+  businessName          String?             @db.VarChar(120)
+  businessDescription   String?             @db.Text
+
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
 
@@ -137,12 +151,15 @@ model User {
   statusHistoryChanges    StatusHistory[]
   disputesRaised          Dispute[]         @relation("DisputeInitiator")
   disputesAgainst         Dispute[]         @relation("DisputeRespondent")
+  products                Product[]         @relation("SellerProducts")
+  ordersAsSeller          DeliveryRequest[] @relation("SellerOrders")
 
   @@index([email])
   @@index([username])
   @@index([phoneNumber])
   @@index([role])
   @@index([isAvailable])
+  @@index([sellerType])
   @@map("users")
 }
 
@@ -150,6 +167,7 @@ model User {
 model DeliveryRequest {
   id                    String              @id @default(uuid())
   customerId            String
+  sellerId              String?             // Set when the order is bought from a seller
   
   // Location details
   pickupLatitude        Float
@@ -183,12 +201,17 @@ model DeliveryRequest {
   // Parcel
   packageSize           PackageSize?
   
+  // Seller order pricing (whole RWF). Delivery fare is tracked separately on Booking.
+  sellerSubtotalRWF     Int?
+
   // Timestamps
   createdAt             DateTime            @default(now())
   updatedAt             DateTime            @updatedAt
-  
+
   // Relations
   customer              User                @relation("CustomerRequests", fields: [customerId], references: [id])
+  seller                User?               @relation("SellerOrders", fields: [sellerId], references: [id])
+  items                 OrderItem[]
   priceOffers           PriceOffer[]
   booking               Booking?
   locationTracking      LocationTracking[]
@@ -197,6 +220,7 @@ model DeliveryRequest {
   dispute               Dispute?
 
   @@index([customerId])
+  @@index([sellerId])
   @@index([status])
   @@index([category])
   @@index([createdAt])
@@ -557,4 +581,51 @@ model DriverCapability {
 
   @@index([vehicle])
   @@map("handover_driver_capabilities")
+}
+
+// ---------------------------------------------------------------------------
+// Seller marketplace models
+// Sellers (restaurants, shops or individuals) publish products. Customers buy
+// those products by adding order items to a normal delivery request so the
+// existing driver negotiation and delivery flow keeps working unchanged.
+// ---------------------------------------------------------------------------
+
+model Product {
+  id          String           @id @default(uuid())
+  sellerId    String
+  name        String           @db.VarChar(150)
+  description String?          @db.Text
+  category    DeliveryCategory
+  priceRWF    Int              // Whole Rwandan Francs
+  imageUrl    String?          @db.VarChar(500)
+  stock       Int              @default(0)
+  isAvailable Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  seller      User             @relation("SellerProducts", fields: [sellerId], references: [id], onDelete: Cascade)
+  orderItems  OrderItem[]
+
+  @@index([sellerId])
+  @@index([category])
+  @@index([isAvailable])
+  @@map("products")
+}
+
+model OrderItem {
+  id                String          @id @default(uuid())
+  deliveryRequestId String
+  productId         String
+  sellerId          String
+  quantity          Int
+  unitPriceRWF      Int
+  createdAt         DateTime        @default(now())
+
+  deliveryRequest   DeliveryRequest @relation(fields: [deliveryRequestId], references: [id], onDelete: Cascade)
+  product           Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([deliveryRequestId])
+  @@index([productId])
+  @@index([sellerId])
+  @@map("order_items")
 }

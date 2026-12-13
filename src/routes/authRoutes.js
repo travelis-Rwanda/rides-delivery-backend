@@ -54,9 +54,21 @@ const router = createRouter();
  *                 example: "KN 5 Ave, Kigali"
  *               role:
  *                 type: string
- *                 enum: [customer, driver, admin]
+ *                 enum: [customer, driver, seller, admin]
  *                 default: customer
  *                 example: "customer"
+ *               sellerType:
+ *                 type: string
+ *                 enum: [restaurant, shop, individual, other]
+ *                 description: Required when role is seller
+ *               businessName:
+ *                 type: string
+ *                 maxLength: 120
+ *                 description: Required when role is seller
+ *                 example: "Kigali Fresh Foods"
+ *               businessDescription:
+ *                 type: string
+ *                 description: Optional seller description
  *               gender:
  *                 type: string
  *                 enum: [male, female, other, prefer_not_to_say]
@@ -227,6 +239,17 @@ router.get("/me", authenticate, getProfile);
  *                   type: string
  *                   enum: [Parcel, Restaurant, Shop, Cargo]
  *                 example: ["Parcel", "Restaurant"]
+ *               sellerType:
+ *                 type: string
+ *                 enum: [restaurant, shop, individual, other]
+ *                 description: Seller accounts only
+ *               businessName:
+ *                 type: string
+ *                 maxLength: 120
+ *                 description: Seller accounts only
+ *               businessDescription:
+ *                 type: string
+ *                 description: Seller accounts only
  *     responses:
  *       200:
  *         description: Profile updated successfully

@@ -5,11 +5,17 @@ import deliveryRequestRoutes from "./deliveryRequestRoutes.js";
 import bookingRoutes from "./bookingRoutes.js";
 import statusRoutes from "./statusRoutes.js";
 import previewRoutes from "./previewRoutes.js";
+import productRoutes from "./productRoutes.js";
+import sellerRoutes from "./sellerRoutes.js";
 
 const router = createRouter();
 
 // Authentication routes
 router.use("/auth", authRoutes);
+
+// Seller marketplace routes
+router.use("/products", productRoutes);
+router.use("/sellers", sellerRoutes);
 
 // Status tracking routes (merged into deliveries)
 // Mount before deliveryRoutes so /my-orders and /statistics are not captured by /:id

@@ -29,8 +29,49 @@ const VALID_STATUSES = [
 ];
 
 /**
+ * Normalise the optional `items` array a customer sends when buying from a
+ * seller. Duplicate product ids are merged so stock checks stay accurate.
+ */
+function parseOrderItems(rawItems) {
+  if (rawItems === undefined || rawItems === null) return null;
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new ValidationError('items must be a non-empty array of { productId, quantity }', {
+      field: 'items',
+    });
+  }
+  if (rawItems.length > 50) {
+    throw new ValidationError('An order can contain at most 50 line items', { field: 'items' });
+  }
+
+  const merged = new Map();
+  for (const [index, item] of rawItems.entries()) {
+    if (!item || typeof item !== 'object') {
+      throw new ValidationError(`items[${index}] must be an object`, { field: `items[${index}]` });
+    }
+    if (!item.productId || typeof item.productId !== 'string') {
+      throw new ValidationError(`items[${index}].productId is required`, {
+        field: `items[${index}].productId`,
+      });
+    }
+    const quantity = item.quantity === undefined ? 1 : Number(item.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+      throw new ValidationError(`items[${index}].quantity must be between 1 and 100`, {
+        field: `items[${index}].quantity`,
+      });
+    }
+    merged.set(item.productId, (merged.get(item.productId) || 0) + quantity);
+  }
+
+  return [...merged].map(([productId, quantity]) => ({ productId, quantity }));
+}
+
+/**
  * Create a new delivery request (order)
  * POST /api/deliveries
+ *
+ * Customers can either create a plain delivery request or buy products from a
+ * seller by supplying `items: [{ productId, quantity }]`. Product orders keep
+ * the same driver negotiation and delivery lifecycle as normal deliveries.
  */
 export async function createDelivery(req, res, next) {
   try {
@@ -51,6 +92,8 @@ export async function createDelivery(req, res, next) {
       cargoDimensionsCm,
       fragilityLevel,
       packageSize,
+      items,
+      sellerId,
     } = req.body;
 
     // Validation
@@ -60,18 +103,10 @@ export async function createDelivery(req, res, next) {
       });
     }
 
-    if (!category) {
-      throw new ValidationError('Delivery category is required', { field: 'category' });
-    }
-
-    if (!VALID_CATEGORIES.includes(category)) {
+    if (category !== undefined && category !== null && !VALID_CATEGORIES.includes(category)) {
       throw new ValidationError(`Category must be one of: ${VALID_CATEGORIES.join(', ')}`, {
         field: 'category',
       });
-    }
-
-    if (!itemDescription || itemDescription.trim().length === 0) {
-      throw new ValidationError('Item description is required', { field: 'itemDescription' });
     }
 
     // Validate coordinates are within valid ranges
@@ -111,61 +146,211 @@ export async function createDelivery(req, res, next) {
       destinationLongitude
     );
 
+    // Resolve products when the customer is buying from a seller.
+    const orderItems = parseOrderItems(items);
+    let resolvedSellerId = sellerId || null;
+    let sellerSubtotalRWF = null;
+    let productsById = new Map();
+    let orderCategory = category || null;
+    let orderDescription = itemDescription ? String(itemDescription).trim() : '';
+
+    if (orderItems) {
+      const productIds = orderItems.map((item) => item.productId);
+      const products = await prisma.product.findMany({
+        where: { id: { in: productIds } },
+        include: {
+          seller: { select: { id: true, role: true, isActive: true } },
+        },
+      });
+
+      if (products.length !== productIds.length) {
+        throw new NotFoundError('One or more products in the order were not found');
+      }
+
+      const byId = new Map(products.map((product) => [product.id, product]));
+      const categories = new Set();
+
+      for (const item of orderItems) {
+        const product = byId.get(item.productId);
+
+        if (!product.isAvailable) {
+          throw new AppError(
+            'PRODUCT_UNAVAILABLE',
+            `Product '${product.name}' is not available`,
+            409
+          );
+        }
+        if (product.stock < item.quantity) {
+          throw new AppError(
+            'INSUFFICIENT_STOCK',
+            `Only ${product.stock} unit(s) of '${product.name}' are in stock`,
+            409
+          );
+        }
+        if (!product.seller || product.seller.role !== 'seller' || !product.seller.isActive) {
+          throw new AppError(
+            'SELLER_UNAVAILABLE',
+            `The seller for '${product.name}' is not active`,
+            409
+          );
+        }
+        if (resolvedSellerId && resolvedSellerId !== product.sellerId) {
+          throw new ValidationError('All products in an order must belong to the same seller', {
+            field: 'items',
+          });
+        }
+
+        resolvedSellerId = product.sellerId;
+        categories.add(product.category);
+        sellerSubtotalRWF = (sellerSubtotalRWF || 0) + product.priceRWF * item.quantity;
+      }
+
+      if (categories.size > 1) {
+        throw new ValidationError('All products in an order must share the same category', {
+          field: 'items',
+        });
+      }
+      const productCategory = [...categories][0];
+      if (orderCategory && orderCategory !== productCategory) {
+        throw new ValidationError(
+          `category '${orderCategory}' does not match the selected products`,
+          { field: 'category' }
+        );
+      }
+      orderCategory = productCategory;
+      productsById = byId;
+
+      if (!orderDescription) {
+        orderDescription = orderItems
+          .map((item) => `${item.quantity} x ${byId.get(item.productId).name}`)
+          .join(', ');
+      }
+    }
+
+    if (!orderCategory) {
+      throw new ValidationError('Delivery category is required', { field: 'category' });
+    }
+
+    if (!orderDescription) {
+      throw new ValidationError('Item description is required', { field: 'itemDescription' });
+    }
+
+    // A seller can be supplied without items for a custom seller order.
+    if (sellerId && !orderItems) {
+      const seller = await prisma.user.findFirst({
+        where: { id: sellerId, role: 'seller', isActive: true },
+      });
+      if (!seller) {
+        throw new ValidationError('Seller not found or inactive', { field: 'sellerId' });
+      }
+      resolvedSellerId = sellerId;
+    }
+
     // Category-specific validation
-    if (category === 'Cargo' && !requiredVehicleType) {
+    if (orderCategory === 'Cargo' && !requiredVehicleType) {
       throw new ValidationError('Vehicle type is required for Cargo deliveries', {
         field: 'requiredVehicleType',
       });
     }
 
-    // Create delivery request
-    const delivery = await prisma.deliveryRequest.create({
-      data: {
-        customerId: userId,
-        pickupLatitude,
-        pickupLongitude,
-        destinationLatitude,
-        destinationLongitude,
-        category,
-        itemDescription: itemDescription.trim(),
-        status: 'open',
-        customerPhoneNumber: customer.phoneNumber,
-        recipientPhoneNumber: recipientPhoneNumber || null,
-        estimatedDistanceKm,
-        // Category-specific fields
-        temperatureControl: temperatureControl || null,
-        preparationTimeMinutes: preparationTimeMinutes || null,
-        requiredVehicleType: requiredVehicleType || null,
-        cargoWeightKg: cargoWeightKg || null,
-        cargoDimensionsCm: cargoDimensionsCm || null,
-        fragilityLevel: fragilityLevel || null,
-        packageSize: packageSize || null,
-      },
-      include: {
-        customer: {
-          select: {
-            id: true,
-            username: true,
-            email: true,
-            phoneNumber: true,
+    // Create the order, its line items and stock movements atomically.
+    const delivery = await prisma.$transaction(async (tx) => {
+      const created = await tx.deliveryRequest.create({
+        data: {
+          customerId: userId,
+          sellerId: resolvedSellerId,
+          pickupLatitude,
+          pickupLongitude,
+          destinationLatitude,
+          destinationLongitude,
+          category: orderCategory,
+          itemDescription: orderDescription,
+          status: 'open',
+          customerPhoneNumber: customer.phoneNumber,
+          recipientPhoneNumber: recipientPhoneNumber || null,
+          estimatedDistanceKm,
+          sellerSubtotalRWF,
+          // Category-specific fields
+          temperatureControl: temperatureControl || null,
+          preparationTimeMinutes: preparationTimeMinutes || null,
+          requiredVehicleType: requiredVehicleType || null,
+          cargoWeightKg: cargoWeightKg || null,
+          cargoDimensionsCm: cargoDimensionsCm || null,
+          fragilityLevel: fragilityLevel || null,
+          packageSize: packageSize || null,
+        },
+        include: {
+          customer: {
+            select: {
+              id: true,
+              username: true,
+              email: true,
+              phoneNumber: true,
+            },
+          },
+          seller: {
+            select: {
+              id: true,
+              username: true,
+              sellerType: true,
+              businessName: true,
+              phoneNumber: true,
+              address: true,
+            },
           },
         },
-      },
-    });
+      });
 
-    // Create initial status history
-    await prisma.statusHistory.create({
-      data: {
-        deliveryRequestId: delivery.id,
-        previousStatus: null,
-        newStatus: 'open',
-        changedBy: userId,
-        changeReason: 'Order created',
-        metadata: JSON.stringify({
-          category: delivery.category,
-          estimatedDistanceKm: delivery.estimatedDistanceKm,
-        }),
-      },
+      if (orderItems) {
+        for (const item of orderItems) {
+          const product = productsById.get(item.productId);
+
+          // Reserve stock atomically so two simultaneous orders cannot oversell.
+          const reserved = await tx.product.updateMany({
+            where: {
+              id: product.id,
+              isAvailable: true,
+              stock: { gte: item.quantity },
+            },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (reserved.count !== 1) {
+            throw new AppError(
+              'INSUFFICIENT_STOCK',
+              `Only ${product.stock} unit(s) of '${product.name}' are in stock`,
+              409
+            );
+          }
+
+          await tx.orderItem.create({
+            data: {
+              deliveryRequestId: created.id,
+              productId: product.id,
+              sellerId: product.sellerId,
+              quantity: item.quantity,
+              unitPriceRWF: product.priceRWF,
+            },
+          });
+        }
+      }
+
+      await tx.statusHistory.create({
+        data: {
+          deliveryRequestId: created.id,
+          previousStatus: null,
+          newStatus: 'open',
+          changedBy: userId,
+          changeReason: 'Order created',
+          metadata: JSON.stringify({
+            category: created.category,
+            estimatedDistanceKm: created.estimatedDistanceKm,
+            sellerId: created.sellerId,
+            itemCount: orderItems ? orderItems.length : 0,
+          }),
+        },
+      });
+
+      return created;
     });
 
     res.status(201).json({
@@ -187,6 +372,20 @@ export async function createDelivery(req, res, next) {
           longitude: delivery.destinationLongitude,
         },
         estimatedDistanceKm: delivery.estimatedDistanceKm,
+        seller: delivery.seller || null,
+        sellerSubtotalRWF: delivery.sellerSubtotalRWF,
+        items: orderItems
+          ? orderItems.map((item) => {
+            const product = productsById.get(item.productId);
+            return {
+              productId: product.id,
+              name: product.name,
+              quantity: item.quantity,
+              unitPriceRWF: product.priceRWF,
+              lineTotalRWF: product.priceRWF * item.quantity,
+            };
+          })
+          : [],
         customer: delivery.customer,
         createdAt: delivery.createdAt,
       },
@@ -215,6 +414,23 @@ export async function getDelivery(req, res, next) {
             username: true,
             email: true,
             phoneNumber: true,
+          },
+        },
+        seller: {
+          select: {
+            id: true,
+            username: true,
+            sellerType: true,
+            businessName: true,
+            phoneNumber: true,
+            address: true,
+          },
+        },
+        items: {
+          include: {
+            product: {
+              select: { id: true, name: true, category: true },
+            },
           },
         },
         booking: {
@@ -253,9 +469,10 @@ export async function getDelivery(req, res, next) {
     // Authorization check
     const isCustomer = delivery.customerId === userId;
     const isDriver = delivery.booking?.driverId === userId;
+    const isSeller = delivery.sellerId === userId;
     const isAdmin = userRole === 'admin';
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!isCustomer && !isDriver && !isSeller && !isAdmin) {
       throw new AppError('FORBIDDEN', 'You do not have permission to view this delivery', 403);
     }
 
@@ -276,6 +493,9 @@ export async function getDelivery(req, res, next) {
         },
         estimatedDistanceKm: delivery.estimatedDistanceKm,
         customer: delivery.customer,
+        seller: delivery.seller || null,
+        sellerSubtotalRWF: delivery.sellerSubtotalRWF,
+        items: delivery.items || [],
         driver: delivery.booking?.driver || null,
         agreedPrice: delivery.booking?.agreedPriceRWF || null,
         priceOffers: delivery.priceOffers,
@@ -340,6 +560,8 @@ export async function getAllDeliveries(req, res, next) {
         { status: { in: ['open', 'negotiating'] } },
         { booking: { driverId: userId } },
       ];
+    } else if (userRole === 'seller') {
+      whereClause.sellerId = userId;
     }
 
     // Additional filters
@@ -357,6 +579,10 @@ export async function getAllDeliveries(req, res, next) {
         customer: {
           select: { id: true, username: true },
         },
+        seller: {
+          select: { id: true, username: true, sellerType: true, businessName: true },
+        },
+        items: true,
         booking: {
           include: {
             driver: {
@@ -387,6 +613,9 @@ export async function getAllDeliveries(req, res, next) {
       },
       estimatedDistanceKm: delivery.estimatedDistanceKm,
       customer: delivery.customer,
+      seller: delivery.seller || null,
+      sellerSubtotalRWF: delivery.sellerSubtotalRWF,
+      items: delivery.items || [],
       driver: delivery.booking?.driver || null,
       agreedPrice: delivery.booking?.agreedPriceRWF || null,
       createdAt: delivery.createdAt,
@@ -421,7 +650,7 @@ export async function cancelDelivery(req, res, next) {
 
     const delivery = await prisma.deliveryRequest.findUnique({
       where: { id },
-      include: { customer: true },
+      include: { customer: true, items: true },
     });
 
     if (!delivery) {
@@ -430,15 +659,28 @@ export async function cancelDelivery(req, res, next) {
 
     // Authorization check
     const isCustomer = delivery.customerId === userId;
+    const isSeller = delivery.sellerId === userId;
     const isAdmin = userRole === 'admin';
 
-    if (!isCustomer && !isAdmin) {
-      throw new AppError('FORBIDDEN', 'Only the customer or admin can cancel this delivery', 403);
+    if (!isCustomer && !isSeller && !isAdmin) {
+      throw new AppError('FORBIDDEN', 'Only the customer, seller or admin can cancel this delivery', 403);
     }
 
-    // Check if can be cancelled
-    const cancellableStatuses = ['open', 'negotiating', 'confirmed'];
-    if (!cancellableStatuses.includes(delivery.status)) {
+    // Customers may cancel before fulfilment starts; sellers may reject an
+    // order they have to prepare. Admins can cancel any non-terminal order.
+    const terminalStatuses = ['delivered', 'completed', 'cancelled', 'refund_processed', 'returned'];
+    if (terminalStatuses.includes(delivery.status)) {
+      throw new AppError(
+        'INVALID_OPERATION',
+        `Cannot cancel delivery with status '${delivery.status}'`,
+        400
+      );
+    }
+
+    const cancellableStatuses = isSeller && !isCustomer && !isAdmin
+      ? ['confirmed', 'preparing', 'ready_for_pickup']
+      : ['open', 'negotiating', 'confirmed'];
+    if (!isAdmin && !cancellableStatuses.includes(delivery.status)) {
       throw new AppError(
         'INVALID_OPERATION',
         `Cannot cancel delivery with status '${delivery.status}'. Can only cancel: ${cancellableStatuses.join(', ')}`,
@@ -446,12 +688,19 @@ export async function cancelDelivery(req, res, next) {
       );
     }
 
-    // Update status to cancelled
+    // Update status to cancelled and restore product stock exactly once.
     await prisma.$transaction(async (tx) => {
       await tx.deliveryRequest.update({
         where: { id },
         data: { status: 'cancelled' },
       });
+
+      for (const item of delivery.items || []) {
+        await tx.product.update({
+          where: { id: item.productId },
+          data: { stock: { increment: item.quantity } },
+        });
+      }
 
       await tx.statusHistory.create({
         data: {
@@ -459,7 +708,7 @@ export async function cancelDelivery(req, res, next) {
           previousStatus: delivery.status,
           newStatus: 'cancelled',
           changedBy: userId,
-          changeReason: reason || 'Order cancelled by customer',
+          changeReason: reason || `Order cancelled by ${isSeller ? 'seller' : 'customer'}`,
         },
       });
     });

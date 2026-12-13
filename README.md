@@ -5,6 +5,7 @@ Backend system for courier and package delivery services integrated with the Rid
 ## Features
 
 - **Multi-Category Delivery**: Parcel, Restaurant, Shop, and Cargo delivery support
+- **Seller Marketplace**: Restaurants, shops and individual sellers publish products; customers buy from a seller's catalogue and the normal delivery flow handles fulfilment
 - **Negotiation-Based Pricing**: Drivers submit price offers; customers choose the best option
 - **Real-Time Tracking**: Continuous driver location updates during delivery
 - **Comprehensive Status Management**: Handles full delivery lifecycle including failures, returns, refunds, and disputes
@@ -100,20 +101,29 @@ object directly. Errors always use
 | `GET` | `/health` | public | Liveness probe. |
 | `GET` | `/api-docs` | public | Swagger UI. |
 | `GET` | `/api-docs.json` | public | Raw OpenAPI document. |
-| `POST` | `/api/auth/register` | public | `username`, `email`, `phoneNumber` (`+250XXXXXXXXX`), `password`, optional `role`, `gender`, `address`. Returns user + JWT. |
+| `POST` | `/api/auth/register` | public | `username`, `email`, `phoneNumber` (`+250XXXXXXXXX`), `password`, optional `role` (`customer`/`driver`/`seller`/`admin`), `gender`, `address`. Seller accounts also require `sellerType` (`restaurant`/`shop`/`individual`/`other`) and `businessName`. Returns user + JWT. |
 | `POST` | `/api/auth/login` | public | `login` (email/username/phone) + `password`. Returns user + JWT. |
 | `GET` | `/api/auth/me` | bearer | Current user profile. |
-| `PATCH` | `/api/auth/profile` | bearer | Update `username`, `email`, `phoneNumber`, `address`, `gender`, `categoryPreferences`. |
+| `PATCH` | `/api/auth/profile` | bearer | Update `username`, `email`, `phoneNumber`, `address`, `gender`, `categoryPreferences`; sellers may also update `sellerType`, `businessName`, `businessDescription`. |
 | `POST` | `/api/auth/change-password` | bearer | `currentPassword`, `newPassword` (min 8 chars). |
 | `POST` | `/api/auth/toggle-availability` | driver | Flip `isAvailable`. |
-| `POST` | `/api/deliveries` | customer | Legacy order: coordinates (4), `category` (`Parcel`/`Restaurant`/`Shop`/`Cargo`), `itemDescription`, optional recipient phone and category details. Status starts `open`. |
+| `POST` | `/api/deliveries` | customer | Order: coordinates (4), `category` (`Parcel`/`Restaurant`/`Shop`/`Cargo`), `itemDescription`, optional recipient phone and category details. To buy from a seller add `items: [{ productId, quantity }]` (all items must belong to one seller); the server validates stock, decrements it and records `sellerId` + `sellerSubtotalRWF`. Status starts `open`. |
 | `GET` | `/api/deliveries` | bearer | Role-filtered list. Filters: `status`, `category`, `limit` (1–100, default 50), `offset`. |
-| `GET` | `/api/deliveries/:id` | owner / assigned driver / admin | Legacy order detail with price offers. |
-| `DELETE` | `/api/deliveries/:id/cancel` | owner / admin | Cancel an `open`, `negotiating` or `confirmed` order; optional `reason`. |
+| `GET` | `/api/deliveries/:id` | owner / assigned driver / seller / admin | Legacy order detail with price offers. |
+| `DELETE` | `/api/deliveries/:id/cancel` | customer / seller / admin | Customer: `open`, `negotiating`, `confirmed`; seller: `confirmed`, `preparing`, `ready_for_pickup`; admin: any non-terminal order. Optional `reason`. Restores product stock. |
 | `GET` | `/api/deliveries/my-orders` | bearer | Caller's orders; `status`, `limit`, `offset`. |
 | `GET` | `/api/deliveries/statistics` | bearer | Counts by status. |
-| `GET` | `/api/deliveries/:id/status` | owner / assigned driver / admin | Current status, allowed next statuses and timeline. |
-| `POST` | `/api/deliveries/:id/status` | role rules apply | `status` + optional `reason`. Drivers: pickup/delivery/failure; customers: cancel; sellers: preparing; admins: any transition. |
+| `GET` | `/api/deliveries/:id/status` | owner / assigned driver / seller / admin | Current status, allowed next statuses and timeline. |
+| `POST` | `/api/deliveries/:id/status` | role rules apply | `status` + optional `reason`. Drivers: pickup/delivery/failure; customers: cancel; sellers: `preparing` then `ready_for_pickup` on their own orders; admins: any transition. |
+| `GET` | `/api/products` | public | Browse available products. Filters: `sellerId`, `category`, `search`, `available`, `limit`, `offset`. |
+| `POST` | `/api/products` | seller | Create a product: `name`, `category`, `priceRWF`, optional `description`, `imageUrl`, `stock`, `isAvailable`. |
+| `GET` | `/api/products/my` | seller | The signed-in seller's products, including unavailable ones. |
+| `GET` | `/api/products/:id` | public | Product detail with seller information. |
+| `PATCH` | `/api/products/:id` | seller owner / admin | Partial product update (price, stock, availability, etc.). |
+| `DELETE` | `/api/products/:id` | seller owner / admin | Soft-delete a product from the catalogue. |
+| `GET` | `/api/sellers` | public | Seller directory. Filters: `sellerType`, `search`, `limit`, `offset`. |
+| `GET` | `/api/sellers/:id` | public | Seller storefront with their available products. |
+| `GET` | `/api/sellers/me/orders` | seller | Incoming orders for the signed-in seller. |
 | `POST` | `/api/delivery-requests/:requestId/price-requests` | customer | Legacy negotiation: `targetPriceRWF` and/or `message`. |
 | `POST` | `/api/delivery-requests/:requestId/offers` | driver | Legacy bid: `offeredPriceRWF`. Requires an available, active Rides driver. |
 | `GET` | `/api/delivery-requests/:requestId/offers` | customer / admin | Non-rejected legacy bids, cheapest first. |
@@ -165,6 +175,21 @@ POST /api/trips/:id/rating
 POST /api/delivery-requests/:id/tip-payments
 ```
 
+### Typical seller flow
+
+```
+POST /api/auth/register                (role=seller + sellerType + businessName)
+POST /api/products                     (seller publishes products)
+GET  /api/sellers/:id                  (customer opens the storefront)
+GET  /api/products?sellerId=...        (customer browses the catalogue)
+POST /api/deliveries                   (customer orders items: [{ productId, quantity }])
+GET  /api/sellers/me/orders            (seller sees incoming orders)
+POST /api/deliveries/:id/status        (seller: preparing → ready_for_pickup)
+POST /api/deliveries/:id/status        (driver: out_for_delivery → delivered)
+```
+
+Stock is decremented atomically when the order is created and restored if the order is cancelled.
+
 ## Project Structure
 
 ```
@@ -193,11 +218,10 @@ See `.env.example` for all available configuration options.
 
 ## Testing
 
-`npm test` runs the full Jest suite **with coverage** (currently 9 suites /
-45 tests). It includes:
+`npm test` runs the full Jest suite **with coverage**. It includes:
 
 - service-level tests for status transitions, negotiation, money, phones and the rate limiter;
-- `api.smoke.test.js`, an HTTP-level sweep of **every registered endpoint** (health/docs, auth, legacy orders, offers, bookings, handover requests, negotiation, payments, webhook, driver workspace, trips and SSE). It uses in-memory fakes for Prisma, auth headers, the handover store and the external Rides Platform lookup, so it needs no running database;
+- `api.smoke.test.js`, an HTTP-level sweep of **every registered endpoint** (health/docs, auth, seller registration, products, storefronts, legacy orders, offers, bookings, handover requests, negotiation, payments, webhook, driver workspace, trips and SSE). It uses in-memory fakes for Prisma, auth headers, the handover store and the external Rides Platform lookup, so it needs no running database;
 - route/spec checks that keep the Swagger document in sync.
 
 Run the whole suite with coverage:
