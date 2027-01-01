@@ -1,0 +1,57 @@
+# Render Blueprint for the Rides Delivery Backend.
+# Deploy via Render Dashboard > New > Blueprint (or `render blueprints apply render.yaml`).
+# Note: persistent disks and paid plans are required for proof-photo storage.
+
+services:
+  - type: web
+    name: rides-delivery-backend
+    runtime: node
+    region: frankfurt # Closest Render region to Rwanda
+    plan: 0.5c-512mb # Change to `free` for testing (disks are not available on free)
+    numInstances: 1 # SSE events, expiry timers and rate limits are in-memory
+    branch: main
+    buildCommand: npm ci && npx prisma generate
+    # src/generated/prisma is gitignored, so the Prisma client + Linux engine
+    # must be generated during the Render build.
+    preDeployCommand: npm run migrate
+    startCommand: npm start
+    healthCheckPath: /health
+    disk:
+      name: proof-photos
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rides-delivery-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MOBILE_MONEY_WEBHOOK_SECRET
+        generateValue: true
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: MOBILE_MONEY_MODE
+        value: mock # `live` is not implemented yet and returns 503
+      - key: PROOF_PHOTO_DIRECTORY
+        value: /data/proof-photos
+      - key: OFFER_EXPIRY_SECONDS
+        value: "60"
+      - key: PAYMENT_EXPIRY_SECONDS
+        value: "120"
+      - key: HANDOVER_SWEEP_INTERVAL_MS
+        value: "5000"
+      # Set these in the Render Dashboard once the Rides Platform integration is live:
+      # - key: RIDES_PLATFORM_API_URL
+      #     sync: false
+      # - key: RIDES_PLATFORM_JWT_SECRET
+      #     sync: false
+
+databases:
+  - name: rides-delivery-db
+    region: frankfurt
+    plan: 0.5c-1g # `free` expires after 30 days; fine for short-lived testing
+    databaseName: rides_delivery
+    user: rides_delivery

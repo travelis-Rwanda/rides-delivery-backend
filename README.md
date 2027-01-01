@@ -212,6 +212,25 @@ Stock is decremented atomically when the order is created and restored if the or
 
 ```
 
+## Deploy to Render
+
+`render.yaml` is a Render Blueprint that provisions a PostgreSQL database and
+the web service:
+
+1. In Render, choose **New → Blueprint** and connect this repository.
+2. Deploy the `main` branch. The blueprint runs `npm ci && npx prisma generate`
+   as the build command, `npm run migrate` as the pre-deploy command, and serves
+   on `/health`.
+3. `JWT_SECRET`, `MOBILE_MONEY_WEBHOOK_SECRET` and `DATABASE_URL` are wired
+   automatically. Set `RIDES_PLATFORM_API_URL` and `RIDES_PLATFORM_JWT_SECRET`
+   in the dashboard when enabling the Rides Platform integration.
+4. Proof photos are stored on the attached 1 GB persistent disk at
+   `/data/proof-photos` (`PROOF_PHOTO_DIRECTORY`). Persistent disks require a
+   paid web service plan, so use `0.5c-512mb` or higher rather than `free`.
+
+Keep the service at **1 instance**: SSE events, expiry timers and rate limiting
+are in-memory.
+
 ## Environment Variables
 
 See `.env.example` for all available configuration options.
