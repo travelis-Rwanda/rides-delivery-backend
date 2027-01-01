@@ -16,7 +16,10 @@ described in the handover.
 - Minimum fares, fee split, packaging tax, totals, tips and earnings. Client
   amounts are never trusted for delivery payments; the server computes them.
 - Driver ranking (cheapest opening ask, or nearest for urgent pinned jobs),
-  offer alternation, three messages per side, and the 20-second driver clock.
+  offer alternation, three messages per side, and the 60-second offer clock.
+  If the assigned rider does not respond to the client's offer within that
+  minute, the offer expires and is carried to the next live rider with a fresh
+  60-second clock (or `job.no-drivers` when none are online).
 - Payment attempts, the 120-second pending expiry, signed/idempotent webhooks,
   automatic trip creation, and tip recording.
 - Trip transitions, proof-photo requirement, timestamps/history and permissions.

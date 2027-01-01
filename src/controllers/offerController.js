@@ -91,8 +91,10 @@ export async function submitPriceOffer(req, res, next) {
     }
 
     const price = Number(offeredPriceRWF);
-    if (!Number.isFinite(price) || price <= 0) {
-      throw new BadRequestError("offeredPriceRWF must be a positive number");
+    if (!Number.isInteger(price) || price <= 0 || price > 2_147_483_647) {
+      throw new BadRequestError(
+        "offeredPriceRWF must be a positive whole RWF amount within the supported range"
+      );
     }
 
     // Rides platform verification using ridesUserId
