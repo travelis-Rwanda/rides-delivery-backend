@@ -115,7 +115,7 @@ export async function requestLowerPrice(req, res, next) {
 }
 
 /* ------------------------------------------------------------------------- *
- * Server-owned negotiation (matched offers, 20s clock, three messages each)
+ * Server-owned negotiation (matched offers, 60s clock, three messages each)
  * ------------------------------------------------------------------------- */
 
 /** POST /api/delivery-requests/:requestId/negotiation */
@@ -167,6 +167,7 @@ export async function sendCounterOffer(req, res, next) {
       caller: req.user.id,
       role: req.user.role,
       amount: body.amount,
+      expectedOfferId: body.expectedOfferId,
     });
     res.status(201).json(offer);
   } catch (error) {

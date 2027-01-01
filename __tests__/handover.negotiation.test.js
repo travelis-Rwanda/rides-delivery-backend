@@ -62,6 +62,60 @@ describe('handover negotiation rules', () => {
     expect(negotiation.assignment.order[0]).toBe('d2');
   });
 
+  test('a customer counter-offer stays open for the 60-second offer clock', async () => {
+    const { job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+    const before = Date.now();
+    const offer = await service.send({
+      negotiationId: negotiation.id, caller: 'customer-1', role: 'customer', amount: 1_600,
+    });
+    const delta = new Date(offer.expiresAt).getTime() - before;
+    expect(delta).toBeGreaterThanOrEqual(59_000);
+    expect(delta).toBeLessThanOrEqual(61_000);
+  });
+
+  test('an untouched client offer expires after 60 seconds and moves to the next live rider', async () => {
+    const { store, job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+    const before = Date.now();
+    const offer = await service.send({
+      negotiationId: negotiation.id, caller: 'customer-1', role: 'customer', amount: 1_600,
+    });
+    expect(new Date(offer.expiresAt).getTime() - before).toBeGreaterThanOrEqual(59_000);
+
+    // The rider does nothing until the 1-minute deadline passes, then the sweep runs.
+    store.data.offers.get(offer.id).expiresAt = new Date(Date.now() - 1_000);
+    expect(await service.expireDueOffers()).toBe(1);
+
+    const moved = await service.get(job.id, { id: 'customer-1', role: 'customer' });
+    expect(moved.assignment.currentDriverId).toBe('d2');
+    expect(moved.assignment.triedDriverIds).toEqual(['d1']);
+    const carried = moved.offers.find((entry) => entry.status === 'pending');
+    expect(carried).toMatchObject({ by: 'customer', amount: 1_600, driverId: 'd2', carriedFrom: 'd1' });
+    expect(new Date(carried.expiresAt).getTime() - Date.now()).toBeGreaterThanOrEqual(59_000);
+  });
+
+  test('an expired client offer skips riders who went offline', async () => {
+    const { store, job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+    const offer = await service.send({
+      negotiationId: negotiation.id, caller: 'customer-1', role: 'customer', amount: 1_600,
+    });
+    const offlineDriver = store.data.drivers.find((driver) => driver.id === 'd2');
+    offlineDriver.isAvailable = false;
+    store.data.offers.get(offer.id).expiresAt = new Date(Date.now() - 1_000);
+
+    let moved;
+    try {
+      moved = await service.expireCustomerOffer(offer.id);
+    } finally {
+      delete offlineDriver.isAvailable;
+    }
+    expect(moved.assignment.currentDriverId).toBe('d3');
+    expect(moved.offers.find((entry) => entry.status === 'pending'))
+      .toMatchObject({ by: 'customer', amount: 1_600, driverId: 'd3', carriedFrom: 'd1' });
+  });
+
   test('a silent driver expires and the next driver receives the carried price', async () => {
     const { store, job, service } = await setup();
     const negotiation = await service.start(job.id, 'customer-1');
@@ -70,7 +124,7 @@ describe('handover negotiation rules', () => {
     });
     expect(customerOffer.expiresAt).toBeTruthy();
 
-    // Simulate the server's 20-second clock elapsing.
+    // Simulate the server's 60-second clock elapsing.
     store.data.offers.get(customerOffer.id).expiresAt = new Date(Date.now() - 1_000);
     const moved = await service.expireCustomerOffer(customerOffer.id);
     expect(moved.assignment.currentDriverId).toBe('d2');
@@ -112,6 +166,41 @@ describe('handover negotiation rules', () => {
     await expect(service.send({
       negotiationId: negotiation.id, caller: 'd1', role: 'driver', amount: 1_900,
     })).rejects.toThrow(/already locked/);
+  });
+
+  test('only the request owner can accept or decline an offer', async () => {
+    const { job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+    const offerId = negotiation.offers[0].id;
+
+    await expect(service.accept({ offerId, caller: 'customer-2', role: 'customer' }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(service.decline({ offerId, caller: 'customer-2', role: 'customer' }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  test('expectedOfferId conflicts when the latest offer has changed', async () => {
+    const { job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+    const staleOfferId = negotiation.offers[0].id;
+    await service.send({
+      negotiationId: negotiation.id, caller: 'customer-1', role: 'customer', amount: 1600,
+    });
+
+    await expect(service.send({
+      negotiationId: negotiation.id, caller: 'd1', role: 'driver', amount: 1800, expectedOfferId: staleOfferId,
+    })).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('amounts must be whole RWF within the integer range and above the floor', async () => {
+    const { job, service } = await setup();
+    const negotiation = await service.start(job.id, 'customer-1');
+
+    for (const amount of [1600.5, 2_147_483_648, 1400]) {
+      await expect(service.send({
+        negotiationId: negotiation.id, caller: 'customer-1', role: 'customer', amount,
+      })).rejects.toMatchObject({ status: 422 });
+    }
   });
 
   test('offers alternate, stay above the floor and stop after three each', async () => {

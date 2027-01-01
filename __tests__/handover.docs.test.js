@@ -46,6 +46,18 @@ describe('handover API documentation and route fallback', () => {
     expect(response.body.error.code).toBe('UNAUTHORIZED');
   });
 
+  test('counteroffer endpoints document an Offer response', async () => {
+    const response = await request(app).get('/api-docs.json');
+
+    for (const path of [
+      '/api/delivery-requests/{id}/negotiation/offers',
+      '/api/negotiations/{id}/offers',
+    ]) {
+      const schema = response.body.paths[path].post.responses['201'].content['application/json'].schema;
+      expect(schema).toEqual({ $ref: '#/components/schemas/Offer' });
+    }
+  });
+
   test('Swagger JSON documents every handover endpoint', async () => {
     const response = await request(app).get('/api-docs.json');
 

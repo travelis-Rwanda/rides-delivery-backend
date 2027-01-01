@@ -207,7 +207,19 @@ const options = {
           type: "object",
           required: ["amount"],
           properties: {
-            amount: { type: "integer", minimum: 1, example: 3000, description: "Whole RWF; must be at least the negotiation minimum fare" },
+            amount: {
+              type: "integer",
+              minimum: 1,
+              maximum: 2147483647,
+              example: 3000,
+              description: "Whole RWF; must be at least the negotiation minimum fare and within the database integer range",
+            },
+            expectedOfferId: {
+              type: "string",
+              format: "uuid",
+              nullable: true,
+              description: "Optional. When provided, the counteroffer is accepted only if this is still the latest offer; otherwise the server returns 409 Conflict.",
+            },
           },
         },
         Offer: {
@@ -390,10 +402,11 @@ const options = {
           required: ["offeredPriceRWF"],
           properties: {
             offeredPriceRWF: {
-              type: "number",
-              exclusiveMinimum: 0,
+              type: "integer",
+              minimum: 1,
+              maximum: 2147483647,
               example: 2500,
-              description: "Positive offered amount in Rwandan Francs",
+              description: "Positive whole RWF amount within the supported database integer range",
             },
           },
         },

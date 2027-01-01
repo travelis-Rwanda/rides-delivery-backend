@@ -8,6 +8,7 @@ import { requireInteger } from '../utils/validation.js';
 import store from '../db/repository.js';
 import { publish } from './notificationService.js';
 import { scheduleExpiry } from './timerService.js';
+import { singleflight } from '../utils/singleflight.js';
 
 const rules = config.handover;
 
@@ -32,10 +33,12 @@ function assertCanOffer({ negotiation, offers, author, driverId }) {
   if (previous && previous.author === author) throw conflict('Offers must alternate between the customer and the driver');
 }
 
-const carryToNextDriver = (negotiation, carriedAmount) => {
+const carryToNextDriver = (negotiation, carriedAmount, liveDriverIds = null) => {
   const tried = new Set(negotiation.triedDriverIds || []);
   tried.add(negotiation.currentDriverId);
-  const driverId = (negotiation.assignmentOrder || []).find((id) => !tried.has(id)) || null;
+  const driverId = (negotiation.assignmentOrder || []).find(
+    (id) => !tried.has(id) && (!liveDriverIds || liveDriverIds.has(id)),
+  ) || null;
   return {
     driverId,
     triedDriverIds: [...tried],
@@ -98,6 +101,8 @@ function view(negotiation, offers) {
   };
 }
 
+const RWF_INT_MAX = 2_147_483_647;
+
 export function createNegotiationService(deps = {}) {
   const db = deps.store || store;
   const withLock = deps.withNegotiationLock || db.withNegotiationLock.bind(db);
@@ -106,6 +111,23 @@ export function createNegotiationService(deps = {}) {
 
   const expiryCallback = (offerId) => () => expireCustomerOffer(offerId, deps);
   const notify = deps.publish || publish;
+
+  async function assertParticipant({ negotiation, caller, role }) {
+    if (role === 'driver') {
+      if (caller !== negotiation.currentDriverId) {
+        throw forbidden('Only the assigned driver can respond to this negotiation');
+      }
+      return;
+    }
+    if (role === 'customer') {
+      const job = await db.getJob(negotiation.requestId);
+      if (!job || job.customerId !== caller) {
+        throw forbidden('Only the request owner or assigned driver can respond to this negotiation');
+      }
+      return;
+    }
+    throw forbidden('Only the request owner or assigned driver can respond to this negotiation');
+  }
 
   async function start(requestId, customerId) {
     const job = await db.getJob(requestId);
@@ -180,137 +202,155 @@ export function createNegotiationService(deps = {}) {
     return view(negotiation, await db.listOffers(negotiation.id));
   }
 
-  async function send({ negotiationId, caller, role, amount }) {
-    const negotiation = await db.getNegotiation(negotiationId);
-    if (!negotiation) throw missing('Negotiation not found');
-    if (role === 'driver' && caller !== negotiation.currentDriverId) {
-      throw forbidden('Only the assigned driver can respond to this negotiation');
-    }
-    if (role === 'customer') {
-      const job = await db.getJob(negotiation.requestId);
-      if (!job || job.customerId !== caller) throw forbidden('You are not allowed to reply to this negotiation');
-    }
-    const value = requireInteger(amount, 'amount', { min: 1 });
+  async function send({ negotiationId, caller, role, amount, expectedOfferId }) {
+    const key = `negotiation:send:${negotiationId}:${caller}:${role}:${String(amount)}:${expectedOfferId ?? ''}`;
+    return singleflight(key, async () => {
+      const negotiation = await db.getNegotiation(negotiationId);
+      if (!negotiation) throw missing('Negotiation not found');
+      await assertParticipant({ negotiation, caller, role });
+      const value = requireInteger(amount, 'amount', { min: 1, max: RWF_INT_MAX });
 
-    return withLock(negotiation.id, async (tx) => {
-      const current = await db.getNegotiation(negotiation.id, tx);
-      const offers = await db.listOffers(negotiation.id);
-      assertCanOffer({
-        negotiation: current,
-        offers,
-        author: role,
-        driverId: role === 'customer' ? current.currentDriverId : caller,
+      return withLock(negotiation.id, async (tx) => {
+        const current = await db.getNegotiation(negotiation.id, tx);
+        const offers = await db.listOffers(negotiation.id);
+        if (expectedOfferId !== undefined && expectedOfferId !== null && expectedOfferId !== '') {
+          if (typeof expectedOfferId !== 'string') {
+            throw invalid('expectedOfferId must be a string');
+          }
+          const latest = lastOffer(offers);
+          if (!latest || latest.id !== expectedOfferId) {
+            throw conflict('Latest offer has changed');
+          }
+        }
+        assertCanOffer({
+          negotiation: current,
+          offers,
+          author: role,
+          driverId: role === 'customer' ? current.currentDriverId : caller,
+        });
+        if (value < current.minimumFare) {
+          throw invalid(`amount must be at least ${current.minimumFare} RWF`);
+        }
+
+        await tx.offer.updateMany({
+          where: { negotiationId: current.id, status: 'pending' },
+          data: { status: 'countered' },
+        });
+
+        // At the message limit the last offer can only be accepted or declined:
+        // the driver no longer gets a countdown.
+        const expiresAt = role === 'customer' && current.driverMessages < rules.maximumMessagesPerSide
+          ? addSeconds(new Date(), rules.offerExpirySeconds)
+          : null;
+        const offer = await db.createOffer({
+          negotiationId: current.id,
+          driverId: current.currentDriverId,
+          author: role,
+          amount: value,
+          status: 'pending',
+          expiresAt,
+        }, tx);
+        await db.updateNegotiation(current.id, role === 'customer'
+          ? { customerMessages: { increment: 1 } }
+          : { driverMessages: { increment: 1 } }, tx);
+
+        if (expiresAt) schedule('offer', offer.id, expiresAt, expiryCallback(offer.id));
+
+        const recipientId = role === 'customer' ? current.currentDriverId
+          : (await db.getJob(current.requestId)).customerId;
+        notify({
+          type: 'offer.received',
+          userIds: [recipientId],
+          requestId: current.requestId,
+          offer: serialize(offer),
+        });
+
+        return serialize(offer);
       });
-      if (value < current.minimumFare) {
-        throw invalid(`amount must be at least ${current.minimumFare} RWF`);
-      }
-
-      await tx.offer.updateMany({
-        where: { negotiationId: current.id, status: 'pending' },
-        data: { status: 'countered' },
-      });
-
-      // At the message limit the last offer can only be accepted or declined:
-      // the driver no longer gets a countdown.
-      const expiresAt = role === 'customer' && current.driverMessages < rules.maximumMessagesPerSide
-        ? addSeconds(new Date(), rules.offerExpirySeconds)
-        : null;
-      const offer = await db.createOffer({
-        negotiationId: current.id,
-        driverId: current.currentDriverId,
-        author: role,
-        amount: value,
-        status: 'pending',
-        expiresAt,
-      }, tx);
-      await db.updateNegotiation(current.id, role === 'customer'
-        ? { customerMessages: { increment: 1 } }
-        : { driverMessages: { increment: 1 } }, tx);
-
-      if (expiresAt) schedule('offer', offer.id, expiresAt, expiryCallback(offer.id));
-
-      const recipientId = role === 'customer' ? current.currentDriverId
-        : (await db.getJob(current.requestId)).customerId;
-      notify({
-        type: 'offer.received',
-        userIds: [recipientId],
-        requestId: current.requestId,
-        offer: serialize(offer),
-      });
-
-      return serialize(offer);
     });
   }
 
   async function accept({ offerId, caller, role }) {
-    const offer = await db.getOffer(offerId);
-    if (!offer) throw missing('Offer not found');
-    const negotiation = await db.getNegotiation(offer.negotiationId);
-    if (!negotiation) throw missing('Negotiation not found');
+    const key = `negotiation:accept:${offerId}:${caller}:${role}`;
+    return singleflight(key, async () => {
+      const offer = await db.getOffer(offerId);
+      if (!offer) throw missing('Offer not found');
+      const negotiation = await db.getNegotiation(offer.negotiationId);
+      if (!negotiation) throw missing('Negotiation not found');
+      await assertParticipant({ negotiation, caller, role });
 
-    return withLock(negotiation.id, async (tx) => {
-      const current = await db.getNegotiation(negotiation.id, tx);
-      const fresh = await db.getOffer(offerId, tx);
-      assertCanAccept({ offer: fresh, negotiation: current, caller, callerRole: role });
+      return withLock(negotiation.id, async (tx) => {
+        const current = await db.getNegotiation(negotiation.id, tx);
+        const fresh = await db.getOffer(offerId, tx);
+        assertCanAccept({ offer: fresh, negotiation: current, caller, callerRole: role });
 
-      await db.updateOffer(offerId, { status: 'accepted' }, tx);
-      await tx.offer.updateMany({
-        where: { negotiationId: current.id, status: 'pending', id: { not: offerId } },
-        data: { status: 'declined' },
+        await db.updateOffer(offerId, { status: 'accepted' }, tx);
+        await tx.offer.updateMany({
+          where: { negotiationId: current.id, status: 'pending', id: { not: offerId } },
+          data: { status: 'declined' },
+        });
+        await db.updateNegotiation(current.id, {
+          status: 'locked',
+          lockedFare: fresh.amount,
+          lockedOfferId: fresh.id,
+        }, tx);
+
+        const job = await db.getJob(current.requestId);
+        notify({
+          type: 'negotiation.locked',
+          userIds: [job.customerId, current.currentDriverId],
+          requestId: current.requestId,
+          fare: fresh.amount,
+        });
+        return view({ ...current, status: 'locked', lockedFare: fresh.amount, lockedOfferId: fresh.id },
+          (await db.listOffers(current.id)).map((entry) =>
+            entry.id === offerId ? { ...entry, status: 'accepted' }
+              : entry.status === 'pending' ? { ...entry, status: 'declined' } : entry));
       });
-      await db.updateNegotiation(current.id, {
-        status: 'locked',
-        lockedFare: fresh.amount,
-        lockedOfferId: fresh.id,
-      }, tx);
-
-      const job = await db.getJob(current.requestId);
-      notify({
-        type: 'negotiation.locked',
-        userIds: [job.customerId, current.currentDriverId],
-        requestId: current.requestId,
-        fare: fresh.amount,
-      });
-      return view({ ...current, status: 'locked', lockedFare: fresh.amount, lockedOfferId: fresh.id },
-        (await db.listOffers(current.id)).map((entry) =>
-          entry.id === offerId ? { ...entry, status: 'accepted' }
-            : entry.status === 'pending' ? { ...entry, status: 'declined' } : entry));
     });
   }
 
   async function decline({ offerId, caller, role }) {
-    const offer = await db.getOffer(offerId);
-    if (!offer) throw missing('Offer not found');
-    const negotiation = await db.getNegotiation(offer.negotiationId);
-    if (!negotiation) throw missing('Negotiation not found');
+    const key = `negotiation:decline:${offerId}:${caller}:${role}`;
+    return singleflight(key, async () => {
+      const offer = await db.getOffer(offerId);
+      if (!offer) throw missing('Offer not found');
+      const negotiation = await db.getNegotiation(offer.negotiationId);
+      if (!negotiation) throw missing('Negotiation not found');
+      await assertParticipant({ negotiation, caller, role });
 
-    return withLock(negotiation.id, async (tx) => {
-      const current = await db.getNegotiation(negotiation.id, tx);
-      const fresh = await db.getOffer(offerId, tx);
-      assertCanDecline({ offer: fresh, negotiation: current, callerRole: role });
-      await db.updateOffer(offerId, { status: 'declined' }, tx);
+      return withLock(negotiation.id, async (tx) => {
+        const current = await db.getNegotiation(negotiation.id, tx);
+        const fresh = await db.getOffer(offerId, tx);
+        assertCanDecline({ offer: fresh, negotiation: current, callerRole: role });
+        await db.updateOffer(offerId, { status: 'declined' }, tx);
 
-      const offers = await db.listOffers(current.id);
-      const lastCustomerOffer = [...offers]
-        .reverse()
-        .find((entry) => entry.author === 'customer' && entry.id !== offerId);
-      const carriedAmount = role === 'customer' && lastCustomerOffer ? lastCustomerOffer.amount : null;
-      const moved = await moveToNextDriver(current, carriedAmount, tx);
-      const updated = await db.getNegotiation(current.id, tx);
+        const offers = await db.listOffers(current.id);
+        const lastCustomerOffer = [...offers]
+          .reverse()
+          .find((entry) => entry.author === 'customer' && entry.id !== offerId);
+        const carriedAmount = role === 'customer' && lastCustomerOffer ? lastCustomerOffer.amount : null;
+        const moved = await moveToNextDriver(current, carriedAmount, tx);
+        const updated = await db.getNegotiation(current.id, tx);
 
-      const job = await db.getJob(current.requestId);
-      notify({
-        type: moved ? 'job.next-driver' : 'job.no-drivers',
-        userIds: [job.customerId, ...(moved ? [moved] : [])],
-        requestId: current.requestId,
-        driverId: moved || null,
+        const job = await db.getJob(current.requestId);
+        notify({
+          type: moved ? 'job.next-driver' : 'job.no-drivers',
+          userIds: [job.customerId, ...(moved ? [moved] : [])],
+          requestId: current.requestId,
+          driverId: moved || null,
+        });
+        return view(updated, await db.listOffers(current.id));
       });
-      return view(updated, await db.listOffers(current.id));
     });
   }
 
   async function moveToNextDriver(negotiation, carriedAmount, tx) {
-    const move = carryToNextDriver(negotiation, carriedAmount);
+    const liveDrivers = await db.listAvailableDrivers();
+    const liveDriverIds = new Set(liveDrivers
+      .filter((driver) => driver.isActive !== false && driver.isAvailable !== false)
+      .map((driver) => driver.id));
+    const move = carryToNextDriver(negotiation, carriedAmount, liveDriverIds);
     await tx.offer.updateMany({
       where: { negotiationId: negotiation.id, status: 'pending' },
       data: { status: 'expired' },

@@ -74,7 +74,7 @@ const config = {
 
   // Negotiation, payment and proof-photo rules owned by the server.
   handover: {
-    offerExpirySeconds: intFromEnv("OFFER_EXPIRY_SECONDS", 20),
+    offerExpirySeconds: intFromEnv("OFFER_EXPIRY_SECONDS", 60),
     paymentExpirySeconds: intFromEnv("PAYMENT_EXPIRY_SECONDS", 120),
     maximumMessagesPerSide: 3,
     proofPhotoMaxBytes: intFromEnv("PROOF_PHOTO_MAX_BYTES", 5 * 1024 * 1024),

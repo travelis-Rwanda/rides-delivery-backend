@@ -181,7 +181,7 @@ router.post(
  *   get:
  *     tags: [Negotiation]
  *     summary: Get the current negotiation
- *     description: Includes offers, assignment order, message counts and the 20-second offer deadline.
+ *     description: Includes offers, assignment order, message counts and the 60-second offer deadline.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - $ref: "#/components/parameters/RequestId"
@@ -219,11 +219,11 @@ router.get("/delivery-requests/:id/negotiation", authenticate, getNegotiation);
  *             $ref: "#/components/schemas/OfferRequest"
  *     responses:
  *       201:
- *         description: Updated negotiation
+ *         description: Offer created
  *         content:
  *           application/json:
  *             schema:
- *               $ref: "#/components/schemas/Negotiation"
+ *               $ref: "#/components/schemas/Offer"
  *       401:
  *         $ref: "#/components/responses/Unauthorized"
  *       403:
@@ -255,11 +255,11 @@ router.post("/delivery-requests/:id/negotiation/offers", authenticate, sendCount
  *             $ref: "#/components/schemas/OfferRequest"
  *     responses:
  *       201:
- *         description: Updated negotiation
+ *         description: Offer created
  *         content:
  *           application/json:
  *             schema:
- *               $ref: "#/components/schemas/Negotiation"
+ *               $ref: "#/components/schemas/Offer"
  *       401:
  *         $ref: "#/components/responses/Unauthorized"
  *       403:
